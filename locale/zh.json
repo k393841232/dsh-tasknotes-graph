@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "任务关系图",
+    "description": "把 TaskNotes 任务画成关系图与看板，并把 DSH 会话绑定到任务上。"
+  }
+}

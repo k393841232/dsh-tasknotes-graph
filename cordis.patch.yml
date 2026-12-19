@@ -1,0 +1,9 @@
+# dsh-tasknotes-graph：Host 半部（浏览器取数走 /api/tasknotes-graph/*）
+#
+# token 通过 DSH 凭证记录 dsh-tasknotes-graph/api-token 提供（插件界面里粘贴一次即可）；
+# 不要在仓库配置里写真实 token，本地需要覆盖时在 profile 的 config.token 配置。
+- insert:
+    - id: tasknotes-graph
+      name: dsh-tasknotes-graph
+      config:
+        baseUrl: 'http://127.0.0.1:8080'

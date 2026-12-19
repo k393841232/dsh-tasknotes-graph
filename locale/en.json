@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Task graph",
+    "description": "Draws TaskNotes tasks as a relationship graph and kanban, and binds DSH sessions to tasks."
+  }
+}
