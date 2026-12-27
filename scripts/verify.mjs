@@ -474,14 +474,12 @@ if (provided.has('tasknotes') && state.payload.value?.sessionFieldConfigured ===
 			check('service binds the started session to the task',
 				boundAgain.some((task) => task.path === probePath), `${boundAgain.length} task(s)`)
 
-			// 执行会话结束 → 由 Task Graph 回写任务状态（写盘有延迟，轮询到变更为止）。
+			// 执行会话结束 → 默认不回写任务状态（任务完成须由用户明确确认）。
 			listeners.get('session/event')({ id: startedSession }, { type: 'turn/end', turn: 1, reason: { kind: 'completed' } })
-			let finished = await service.getTask(probePath)
-			for (let attempt = 0; attempt < 12 && finished?.status !== 'done'; attempt += 1) {
-				await settle(300)
-				finished = await service.getTask(probePath)
-			}
-			check('service writes the status after the dispatched run', finished?.status === 'done', String(finished?.status))
+			await settle(600)
+			const finished = await service.getTask(probePath)
+			check('service leaves the status unchanged after a dispatched run by default',
+				finished?.status === 'open', String(finished?.status))
 
 			const foundTasks = await service.findTasks({ query: '__tng_service_', limit: 10 })
 			check('service findTasks searches task titles',
@@ -536,6 +534,51 @@ if (provided.has('tasknotes') && state.payload.value?.sessionFieldConfigured ===
 			}
 		} finally {
 			await fetch(`http://127.0.0.1:8080/api/tasks/${encodeURIComponent(probePath)}`, {
+				method: 'DELETE',
+				headers: { Authorization: `Bearer ${TOKEN}` },
+			})
+		}
+	}
+}
+
+// 显式配置 taskStatusOnDone 时，才在派发执行会话 turn/end 后回写状态。
+if (typeof host.apply === 'function' && provided.has('tasknotes')) {
+	const autoServices = new Map()
+	const autoListeners = new Map()
+	const autoCtx = {
+		logger: { warn: () => {} },
+		effect(fn) { fn(); return { dispose: async () => {} } },
+		on(event, handler) { autoListeners.set(event, handler); return () => { autoListeners.delete(event) } },
+		inject() { return { dispose: async () => {} } },
+		connection: { fetch: { register() { return () => {} } } },
+		reflect: { provide(name, value) { autoServices.set(name, value); return () => {} } },
+		get(name) { return mockCtx.get(name) },
+	}
+	host.apply(autoCtx, {
+		baseUrl: 'http://127.0.0.1:8080',
+		token: TOKEN,
+		dispatchWorkspacePath: 'D:\\Document\\Obsidian',
+		taskStatusOnDone: 'done',
+	})
+	const autoService = autoServices.get('tasknotes')
+	const autoProbe = await callRoute('/api/tasknotes-graph/create POST', {
+		body: { title: `__tng_autostatus_${Date.now()}`, status: 'open' },
+	})
+	const autoPath = autoProbe.payload.value?.task?.path
+	if (autoPath !== undefined && autoService !== undefined) {
+		try {
+			await waitForTask(autoPath)
+			const started = await autoService.startTaskSession(autoPath, {})
+			autoListeners.get('session/event')({ id: started.sessionId }, { type: 'turn/end', turn: 1, reason: { kind: 'completed' } })
+			let finished = await autoService.getTask(autoPath)
+			for (let attempt = 0; attempt < 12 && finished?.status !== 'done'; attempt += 1) {
+				await settle(300)
+				finished = await autoService.getTask(autoPath)
+			}
+			check('explicit taskStatusOnDone still writes status after a dispatched run',
+				finished?.status === 'done', String(finished?.status))
+		} finally {
+			await fetch(`http://127.0.0.1:8080/api/tasks/${encodeURIComponent(autoPath)}`, {
 				method: 'DELETE',
 				headers: { Authorization: `Bearer ${TOKEN}` },
 			})
@@ -823,16 +866,75 @@ const internals = plugin.__internals ?? {}
 if (typeof internals.GraphSettings === 'function') {
 	const settingsHtml = renderToStaticMarkup(React.createElement(internals.GraphSettings, {
 		showDone: false, setShowDone() {},
-		showDeps: true, setShowDeps() {},
-		showProjects: true, setShowProjects() {},
+		showSessions: true, setShowSessions() {},
 		showLegend: true, setShowLegend() {},
 		spacing: 64, changeSpacing() {},
 		forkLog: [], onClose() {},
 	}))
-	check('settings sidebar holds filters, spacing and diagnostics',
-		settingsHtml.includes('含已完成') && settingsHtml.includes('依赖') && settingsHtml.includes('项目')
+	check('settings sidebar holds graph/session toggles, spacing and diagnostics',
+		settingsHtml.includes('关系图含已完成') && settingsHtml.includes('显示会话节点')
 			&& settingsHtml.includes('节点间距') && settingsHtml.includes('诊断') && settingsHtml.includes('显示左下角说明'),
 		'sections present')
+	check('settings sidebar no longer offers dependency/project edge toggles',
+		!settingsHtml.includes('依赖边') && !settingsHtml.includes('项目 / 子任务边') && !settingsHtml.includes('阻塞关系'),
+		'no dependency/project toggles')
+	check('settings sidebar defaults session nodes to visible',
+		/checked=""[^>]*>显示会话节点/.test(settingsHtml),
+		'session toggle checked by default')
+}
+
+if (typeof internals.filterTasksByQuery === 'function') {
+	const filterStatuses = [
+		{ value: 'open', color: '#808080', isCompleted: false },
+		{ value: 'in-progress', color: '#f6b74d', isCompleted: false },
+		{ value: 'done', color: '#4ade80', isCompleted: true },
+	]
+	const allTasks = [
+		{ path: 'Tasks/A.md', title: '进行中的任务', status: 'in-progress' },
+		{ path: 'Tasks/B.md', title: 'Done 标题', status: 'done' },
+		{ path: 'Tasks/C.md', title: '另一个完成', status: 'done' },
+		{ path: 'Tasks/D.md', title: '归档的 Done', status: 'done', archived: true },
+	]
+	const searched = internals.filterTasksByQuery(allTasks, '')
+	check('title filter keeps all statuses except archived tasks',
+		searched.map((task) => task.path).join(',') === 'Tasks/A.md,Tasks/B.md,Tasks/C.md',
+		searched.map((task) => task.path).join(','))
+	check('title filter matches case-insensitively',
+		internals.filterTasksByQuery(allTasks, 'done').map((task) => task.path).join(',') === 'Tasks/B.md',
+		internals.filterTasksByQuery(allTasks, 'done').map((task) => task.path).join(','))
+	const kanbanTasks = searched
+	const graphHidden = internals.filterGraphTasks(kanbanTasks, filterStatuses, false)
+	const graphShown = internals.filterGraphTasks(kanbanTasks, filterStatuses, true)
+	check('completed filter applies only to graph task list',
+		kanbanTasks.length === 3 && graphHidden.map((task) => task.path).join(',') === 'Tasks/A.md'
+			&& graphShown.length === 3,
+		`kanban=${kanbanTasks.length}, graph off=${graphHidden.length}, graph on=${graphShown.length}`)
+}
+
+if (typeof internals.readStoredFlag === 'function') {
+	const storage = new Map()
+	fakeWindow.localStorage = {
+		getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+		setItem: (key, value) => storage.set(key, String(value)),
+	}
+	check('stored flags use their default when unset',
+		internals.readStoredFlag('missing.false', false) === false
+			&& internals.readStoredFlag('missing.true', true) === true,
+		'fallbacks')
+	internals.writeStoredFlag('flag.test', true)
+	check('stored flags persist true',
+		internals.readStoredFlag('flag.test', false) === true && storage.get('flag.test') === '1',
+		storage.get('flag.test'))
+	internals.writeStoredFlag('flag.test', false)
+	check('stored flags persist false',
+		internals.readStoredFlag('flag.test', true) === false && storage.get('flag.test') === '0',
+		storage.get('flag.test'))
+	const originalGetItem = fakeWindow.localStorage.getItem
+	fakeWindow.localStorage.getItem = () => { throw new Error('storage unavailable') }
+	check('stored flags fall back when storage is unavailable',
+		internals.readStoredFlag('flag.test', true) === true,
+		'fallback after read error')
+	fakeWindow.localStorage.getItem = originalGetItem
 }
 
 if (typeof internals.obsidianUri === 'function') {
@@ -864,6 +966,52 @@ if (typeof internals.fitViewTransform === 'function') {
 		internals.fitViewTransform([], 600, 400) === undefined, 'undefined')
 }
 
+if (typeof internals.stepBaseDistance === 'function') {
+	const mid = internals.stepBaseDistance(10, 20, 0.1, false)
+	check('camera base distance eases toward target without snapping',
+		mid > 10 && mid < 20
+			&& internals.stepBaseDistance(mid, 20, 0.1, false) > mid
+			&& internals.stepBaseDistance(null, 5, 0.1, false) === 5
+			&& internals.stepBaseDistance(10, 20, 0.1, true) === 20,
+		`mid=${mid.toFixed(3)}`)
+}
+
+if (typeof internals.syncVisualScene === 'function') {
+	const sceneNodes = new Map([
+		['Tasks/A.md', { path: 'Tasks/A.md', task: {}, mesh: 'icosahedron', seed: 0.1, radius: 0.04, x: 100, y: 20, z: 0 }],
+		['Tasks/B.md', { path: 'Tasks/B.md', task: {}, mesh: 'icosahedron', seed: 0.2, radius: 0.04, x: 300, y: 20, z: 0 }],
+	])
+	const withSession = {
+		nodes: sceneNodes,
+		sessions: new Map([['s:s1', {
+			key: 's:s1', sessionId: 's1', anchors: ['Tasks/A.md', 'Tasks/B.md'],
+			radius: 0.03, x: 200, y: 160, z: 0, seed: 0.5,
+		}]]),
+	}
+	const visual = { scene: null, nodes: new Map(), sessions: new Map() }
+	internals.syncVisualScene(visual, withSession)
+	const entering = visual.sessions.get('s:s1')
+	check('new session starts at anchor center with transparent small body',
+		entering.x === 200 && entering.y === 20 && entering.opacity === 0
+			&& entering.targetX === 200 && entering.targetY === 160
+			&& entering.radius < entering.targetRadius,
+		`start=(${entering.x}, ${entering.y}) radius=${entering.radius}`)
+	internals.stepVisualScene(visual, 0.12, false)
+	check('entering session moves outward while fading in',
+		entering.x === 200 && entering.y > 20 && entering.y < 160
+			&& entering.opacity > 0 && entering.opacity < 1
+			&& entering.radius > 0.009,
+		`y=${entering.y.toFixed(1)} opacity=${entering.opacity.toFixed(2)}`)
+	internals.syncVisualScene(visual, { nodes: sceneNodes, sessions: new Map() })
+	check('hidden session retracts toward anchors and fades out',
+		entering.leaving === true && entering.targetOpacity === 0
+			&& entering.targetX === 200 && entering.targetY === 20
+			&& entering.targetRadius < entering.radius,
+		`target=(${entering.targetX}, ${entering.targetY}) radius=${entering.targetRadius}`)
+	for (let step = 0; step < 80; step += 1) internals.stepVisualScene(visual, 0.05, false)
+	check('leaving session is removed after fade out', !visual.sessions.has('s:s1'), 'removed')
+}
+
 if (typeof internals.labelLines === 'function') {
 	check('labels hidden when zoomed out', internals.labelLines('任务标题示例', 0.4).length === 0)
 	const mid = internals.labelLines('2026-12-02-电子标推送接口卡在开始执行', 0.8)
@@ -878,90 +1026,165 @@ if (typeof internals.labelLines === 'function') {
 			{ path: 'Tasks/Child.md', title: '子任务一', status: 'open', projects: ['[[Tasks/Parent]]'] },
 			{ path: 'Tasks/Child2.md', title: '子任务二', status: 'done', projects: ['[[Tasks/Parent]]'], blockedBy: [{ uid: 'Tasks/Child' }] },
 		]
+		const statuses = [{ value: 'open', color: '#808080' }, { value: 'done', color: '#00aa00', isCompleted: true }]
+		const makeSceneGraph = (taskList, links = []) => {
+			const nodes = taskList.map((task) => ({ id: task.path, task }))
+			const byPath = new Map(nodes.map((node, index) => [node.id, {
+				x: 400 + (index % 3) * 80,
+				y: 300 + Math.floor(index / 2) * 70,
+			}]))
+			const degree = new Map(nodes.map((node) => [node.id, 0]))
+			for (const link of links) {
+				degree.set(link.source, (degree.get(link.source) ?? 0) + 1)
+				degree.set(link.target, (degree.get(link.target) ?? 0) + 1)
+			}
+			const depths = new Map(nodes.map((node) => [node.id, 0]))
+			return { nodes, byPath, degree, depths, links }
+		}
 		const view = React.createElement(internals.GraphView, {
 			tasks,
-			statuses: [{ value: 'open', color: '#808080' }, { value: 'done', color: '#00aa00' }],
+			statuses,
 			index: internals.buildIndex(tasks),
 			selectedPath: '',
 			onSelect() {},
-			showDeps: true,
-			showProjects: true,
 		})
 		const html = renderToStaticMarkup(view)
-		check('graph renders float groups', (html.match(/class="tng-float"/g) ?? []).length === 3)
-		check('graph renders nodes', (html.match(/class="tng-node"/g) ?? []).length === 3, `${(html.match(/<circle/g) ?? []).length} circles`)
-		check('graph renders edges', (html.match(/class="tng-edge"/g) ?? []).length === 3, `${(html.match(/class="tng-edge"/g) ?? []).length} edges`)
-		check('graph renders labels', html.includes('tspan'), html.includes('项目父任务') ? 'parent label present' : 'no label')
-		check('graph renders the legend by default', html.includes('class="tng-legend"'), 'legend present')
+		check('graph renders a 3D canvas surface', /<canvas[^>]*class="tng-graph"/.test(html), 'canvas present')
+		check('graph renders focusable task hit targets',
+			(html.match(/class="tng-node-hit"/g) ?? []).length === 3,
+			`${(html.match(/class="tng-node-hit"/g) ?? []).length} task buttons`)
+		check('graph renders 3D legend and interaction hint',
+			html.includes('class="tng-legend"') && html.includes('拖拽空白旋转视角') && html.includes('右键平移')
+				&& html.includes('点空白复原'),
+			'legend + hint')
+		check('graph legend explains crystal shapes',
+			html.includes('黑曜石=完成') && html.includes('晶簇=未开始'),
+			'shape legend')
 		const noLegendHtml = renderToStaticMarkup(React.createElement(internals.GraphView, {
 			tasks,
-			statuses: [{ value: 'open', color: '#808080' }, { value: 'done', color: '#00aa00' }],
+			statuses,
 			index: internals.buildIndex(tasks),
 			selectedPath: '',
 			onSelect() {},
-			showDeps: true,
-			showProjects: true,
 			showLegend: false,
 		}))
 		check('legend hidden when configured off', !noLegendHtml.includes('class="tng-legend"'), 'no legend')
-
-		// 同一对任务的依赖边 + 项目边只画一条，避免完全重合。
-		const twinTasks = [
-			{ path: 'Tasks/TwinA.md', title: '双关系 A', status: 'open' },
-			{ path: 'Tasks/TwinB.md', title: '双关系 B', status: 'open', projects: ['[[Tasks/TwinA]]'], blockedBy: [{ uid: 'Tasks/TwinA' }] },
-		]
-		const twinHtml = renderToStaticMarkup(React.createElement(internals.GraphView, {
-			tasks: twinTasks,
-			statuses: [{ value: 'open', color: '#808080' }],
-			index: internals.buildIndex(twinTasks),
+		const sessionTasks = tasks.map((task) => (task.path === 'Tasks/Child.md'
+			? { ...task, customProperties: { dsh_sessions: ['s-1'] } }
+			: task))
+		const sessionSnapshot = { ids: ['s-1'], byId: { 's-1': { displayTitle: '会话一', updatedAt: 1 } } }
+		const sessionGraphProps = {
+			tasks: sessionTasks,
+			statuses,
+			index: internals.buildIndex(sessionTasks),
 			selectedPath: '',
 			onSelect() {},
-			showDeps: true,
-			showProjects: true,
+			sessions: sessionSnapshot,
+			sessionStatus: new Map(),
+		}
+		const sessionsOnHtml = renderToStaticMarkup(React.createElement(internals.GraphView, sessionGraphProps))
+		const sessionsOffHtml = renderToStaticMarkup(React.createElement(internals.GraphView, {
+			...sessionGraphProps,
+			showSessions: false,
 		}))
-		const twinEdges = (twinHtml.match(/class="tng-edge"/g) ?? []).length
-		const twinPaths = new Set((twinHtml.match(/d="M [^"]+"/g) ?? []))
-		check('duplicate edge between one pair is merged', twinEdges === 1,
-			`${twinEdges} edge(s), ${twinPaths.size} distinct path(s)`)
+		check('graph shows session nodes by default',
+			(sessionsOnHtml.match(/tng-session-hit/g) ?? []).length === 1 && sessionsOnHtml.includes('会话 1'),
+			'session node + count present')
+		check('showSessions off hides session nodes and count',
+			(sessionsOffHtml.match(/tng-session-hit/g) ?? []).length === 0 && sessionsOffHtml.includes('会话 0'),
+			'no session node, count 0')
 
-		// 连线保持直线，但两端按节点半径裁短，不压在节点上。
-		const lineEdges = (html.match(/<line[^>]*class="tng-edge"/g) ?? []).length
-		const curvedEdges = (html.match(/<path[^>]*class="tng-edge"/g) ?? []).length
-		check('edges stay straight and stop at node edges', lineEdges === 3 && curvedEdges === 0,
-			`${lineEdges} line edge(s), ${curvedEdges} curved edge(s)`)
-		// 标签位置：不压别的节点、彼此不重叠；躲不开节点时压暗（soft）并允许压住节点。
+		check('tier chooses 3D crystal meshes',
+			internals.meshKindOfTier(0) === 'octahedron'
+				&& internals.meshKindOfTier(1) === 'tetrahedron'
+				&& internals.meshKindOfTier(2) === 'icosahedron'
+				&& internals.meshKindOfTier(3) === 'obsidian',
+			'octahedron / tetrahedron / icosahedron / obsidian')
+		const swappedStatuses = [
+			...statuses,
+			{ value: 'none', color: '#cccccc', isCompleted: false },
+		]
+		check('completed and none task nodes swap colors',
+			internals.taskNodeColor({ status: 'done' }, swappedStatuses) === '#cccccc'
+				&& internals.taskNodeColor({ status: 'none' }, swappedStatuses) === '#a5e6a3'
+				&& internals.taskNodeColor({ status: 'open' }, swappedStatuses) === '#808080',
+			`done=${internals.taskNodeColor({ status: 'done' }, swappedStatuses)}, none=${internals.taskNodeColor({ status: 'none' }, swappedStatuses)}`)
+		check('completed node falls back to light gray without a none status',
+			internals.taskNodeColor({ status: 'done' }, statuses) === '#cccccc',
+			internals.taskNodeColor({ status: 'done' }, statuses))
+		const graph3 = makeSceneGraph(tasks, [
+			{ source: 'Tasks/Parent.md', target: 'Tasks/Child.md', type: 'project' },
+			{ source: 'Tasks/Parent.md', target: 'Tasks/Child2.md', type: 'project' },
+			{ source: 'Tasks/Child.md', target: 'Tasks/Child2.md', type: 'dep' },
+		])
+		const scene3 = internals.buildScene3D(graph3, new Map(), statuses, 800, 600)
+		const zValues = [...scene3.nodes.values()].map((node) => node.z)
+		check('3D scene distributes tasks in depth',
+			Math.max(...zValues) - Math.min(...zValues) > 0.04 && scene3.boundRadius >= 1,
+			`z spread ${(Math.max(...zValues) - Math.min(...zValues)).toFixed(2)}, bound ${scene3.boundRadius.toFixed(2)}`)
+		check('3D scene keeps node crystals and links',
+			scene3.nodes.size === 3 && scene3.links.length === 3 && [...scene3.nodes.values()].every((node) => node.radius > 0),
+			`${scene3.nodes.size} nodes / ${scene3.links.length} links`)
+		const sizedTasks = [
+			{ path: 'Tasks/Run.md', title: '进行中', status: 'in-progress' },
+			{ path: 'Tasks/Open.md', title: '未开始', status: 'open' },
+			{ path: 'Tasks/Delay.md', title: '延迟', status: 'delay' },
+			{ path: 'Tasks/Done.md', title: '已完成', status: 'done' },
+		]
+		const sizedScene = internals.buildScene3D(makeSceneGraph(sizedTasks), new Map(), statuses, 800, 600)
+		const sizeOf = (path) => sizedScene.nodes.get(path).radius
+		check('only in-progress task nodes keep the enlarged size',
+			Math.abs(sizeOf('Tasks/Run.md') / sizeOf('Tasks/Open.md') - 2) < 1e-9
+				&& sizeOf('Tasks/Open.md') === sizeOf('Tasks/Delay.md')
+				&& sizeOf('Tasks/Open.md') === sizeOf('Tasks/Done.md'),
+			`running=${sizeOf('Tasks/Run.md').toFixed(4)}, others=${sizeOf('Tasks/Open.md').toFixed(4)}`)
+		check('completed task node uses obsidian mesh', sizedScene.nodes.get('Tasks/Done.md').mesh === 'obsidian',
+			sizedScene.nodes.get('Tasks/Done.md').mesh)
+
+		const twinLinks = internals.mergeGraphLinks([
+			{ source: 'Tasks/TwinA.md', target: 'Tasks/TwinB.md', type: 'project' },
+			{ source: 'Tasks/TwinB.md', target: 'Tasks/TwinA.md', type: 'dep' },
+			{ source: 'Tasks/TwinA.md', target: 'Tasks/TwinC.md', type: 'project' },
+		])
+		check('duplicate edge between one pair is merged', twinLinks.length === 2 && twinLinks.some((link) => link.type === 'dep'),
+			`${twinLinks.length} links`)
+
+		const projector = internals.createProjector3D(800, 600, { yaw: 0, pitch: 0, zoom: 1, target: { x: 0, y: 0, z: 0 } }, 4)
+		const nearPoint = projector.project({ x: 0.2, y: 0, z: 1 })
+		const farPoint = projector.project({ x: 0.2, y: 0, z: -1 })
+		check('perspective makes nearer nodes larger',
+			nearPoint !== undefined && farPoint !== undefined && nearPoint.scale > farPoint.scale,
+			`${nearPoint?.scale.toFixed(0)} > ${farPoint?.scale.toFixed(0)}`)
+		check('camera fits the 3D scene bounds',
+			internals.baseDistanceForScene({ boundRadius: 1.2 }, 1000, 800) > 1.2,
+			internals.baseDistanceForScene({ boundRadius: 1.2 }, 1000, 800).toFixed(2))
+		const snapshotSource = { yaw: 0.4, pitch: 0.2, zoom: 0.8, target: { x: 1, y: 2, z: 3 } }
+		const snapshot = internals.copyCameraState(snapshotSource)
+		snapshotSource.target.x = 9
+		snapshotSource.zoom = 1.4
+		const restoredCamera = { yaw: 0, pitch: 0, zoom: 1, target: { x: 0, y: 0, z: 0 } }
+		internals.assignCameraState(restoredCamera, snapshot)
+		check('focus camera snapshot survives later camera changes',
+			snapshot.target.x === 1 && snapshot.zoom === 0.8
+				&& restoredCamera.yaw === 0.4 && restoredCamera.zoom === 0.8 && restoredCamera.target.z === 3,
+			`${restoredCamera.zoom} / ${restoredCamera.target.x},${restoredCamera.target.y},${restoredCamera.target.z}`)
+
 		if (typeof internals.planLabels === 'function') {
-			const labelEntries = Array.from({ length: 6 }, (unused, index) => ({
-				task: { path: `Tasks/Crowded${index}.md`, title: `融合版并业会议系统升级优化检查迁移质量考评第${index}项` },
-				x: 300 + (index % 3) * 50,
-				y: 300 + Math.floor(index / 3) * 50,
-				radius: 10,
-				opacity: 1,
-			}))
-			const planned = internals.planLabels(labelEntries, 1.2, () => 3)
-			const boxes = [...planned.boxes.entries()]
-			let labelOverlap = 0
-			let nodeCover = 0
-			for (let i = 0; i < boxes.length; i += 1) {
-				for (let j = i + 1; j < boxes.length; j += 1) {
-					const a = boxes[i][1]
-					const b = boxes[j][1]
-					if (!(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2)) labelOverlap += 1
-				}
-				if (planned.soft.has(boxes[i][0])) continue
-				for (const entry of labelEntries) {
-					if (boxes[i][0] === entry.task.path) continue
-					const near = entry.x + 12 > boxes[i][1].x1 && entry.x - 12 < boxes[i][1].x2
-						&& entry.y + 12 > boxes[i][1].y1 && entry.y - 12 < boxes[i][1].y2
-					if (near) nodeCover += 1
-				}
-			}
-			check('labels avoid nodes and each other',
-				planned.labels.size > 0 && planned.labels.size <= labelEntries.length && labelOverlap === 0 && nodeCover === 0,
-				`${planned.labels.size} labels, ${labelOverlap} label overlaps, ${nodeCover} node covers, ${planned.soft.size} soft`)
+			const screenPlan = internals.planLabels(
+				[
+					{ task: { path: 'Tasks/A.md', title: '屏幕空间标签 A 测试标题很长' }, x: 200, y: 180, radius: 12, opacity: 1 },
+					{ task: { path: 'Tasks/B.md', title: '屏幕空间标签 B' }, x: 260, y: 190, radius: 12, opacity: 1 },
+				],
+				1.2,
+				() => 3,
+				{ x1: 0, y1: 0, x2: 640, y2: 480 },
+				true,
+			)
+			check('screen-space labels stay inside the canvas',
+				screenPlan.labels.size > 0 && [...screenPlan.boxes.values()].every((box) => box.x1 >= 0 && box.x2 <= 640 && box.y1 >= 0 && box.y2 <= 480),
+				`${screenPlan.labels.size} labels`)
 		}
 
-		// 会话节点：执行中呼吸 + 流动，未读绿、待审核黄。
 		const boundTasks = tasks.map((task) => (task.path === 'Tasks/Child.md'
 			? { ...task, customProperties: { dsh_sessions: ['s-run', 's-unread', 's-pending'] } }
 			: task))
@@ -970,114 +1193,152 @@ if (typeof internals.labelLines === 'function') {
 			['s-unread', { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }],
 			['s-pending', { running: false, pendingInteraction: { kind: 'approval', id: 'p1' }, completionUnread: false, completionFailed: false }],
 		])
-		const sessionHtml = renderToStaticMarkup(React.createElement(internals.GraphView, {
-			tasks: boundTasks,
-			statuses: [{ value: 'open', color: '#808080' }, { value: 'done', color: '#00aa00' }],
-			index: internals.buildIndex(boundTasks),
-			selectedPath: '',
-			onSelect() {},
-			showDeps: true,
-			showProjects: true,
-			sessions: { ids: [], byId: {} },
-			sessionStatus: statusTable,
-			onOpenSession() {},
-		}))
-		check('graph renders session nodes', (sessionHtml.match(/class="tng-session-node"/g) ?? []).length === 3,
-			`${(sessionHtml.match(/class="tng-session-node"/g) ?? []).length} session nodes`)
-		check('running session breathes and flows',
-			sessionHtml.includes('tng-pulse-node') && sessionHtml.includes('tng-pulse-edge'),
-			'pulse classes present')
-		// 会话连线从会话画到任务：虚线动画（负的 dashoffset）因此朝任务流动。
-		// 会话连线画在依赖/项目边之后，所以取最后一条流动边。
-		const pulseLines = sessionHtml.match(/<line[^>]*class="tng-edge tng-pulse-edge"[^>]*>/g) ?? []
-		const flowLine = pulseLines[pulseLines.length - 1]
-		const flowNumbers = flowLine === undefined
-			? []
-			: (flowLine.match(/x1="([-\d.]+)" y1="([-\d.]+)" x2="([-\d.]+)" y2="([-\d.]+)"/) ?? []).slice(1).map(Number)
-		// 会话画在任务外侧：从会话指向任务时，终点必须比起点更靠近布局中心。
-		check('session edge flows from the session into the task',
-			flowNumbers.length === 4
-				&& Math.hypot(flowNumbers[0] - 360, flowNumbers[1] - 260) > Math.hypot(flowNumbers[2] - 360, flowNumbers[3] - 260),
-			JSON.stringify(flowNumbers))
-		check('unread session is green',
-			sessionHtml.includes('fill="var(--dsw-alias-state-success-primary)"') && sessionHtml.includes('fill="var(--dsw-alias-state-warn-primary)"'),
-			'green + amber fills present')
+		const sessionIndex = internals.indexTasksBySession(boundTasks, [])
+		const sessionScene = internals.buildScene3D(makeSceneGraph(boundTasks), sessionIndex, statuses, 800, 600)
+		check('3D scene draws session satellites', sessionScene.sessions.size === 3,
+			`${sessionScene.sessions.size} session satellites`)
+		check('3D scene drops archived sessions',
+			internals.indexTasksBySession(boundTasks, ['s-run']).has('s-run') === false
+				&& internals.buildScene3D(makeSceneGraph(boundTasks), internals.indexTasksBySession(boundTasks, ['s-run']), statuses, 800, 600).sessions.size === 2,
+			'archived excluded')
+		check('session colors follow state',
+			internals.sessionColorOfState('running') === '#60a5fa'
+				&& internals.sessionColorOfState('done') === '#4ade80'
+				&& internals.sessionColorOfState('pending') === '#f5b94a',
+			'running / done / pending palette')
+		const unreadView = internals.sessionStatusView('s-unread', { ids: [], byId: {} }, statusTable)
+		const pendingView = internals.sessionStatusView('s-pending', { ids: [], byId: {} }, statusTable)
+		const runView = internals.sessionStatusView('s-run', { ids: [], byId: {} }, statusTable)
+		check('session status parity: pending, running and unread',
+			pendingView.state === 'pending' && runView.state === 'running' && unreadView.state === 'done'
+				&& internals.sessionColorOfState(unreadView.state) === '#4ade80',
+			`${pendingView.state} / ${runView.state} / ${unreadView.state}`)
 
-		// 与左侧会话列表一致：仅 approval / plan-review / question 三类待处理会盖住未读绿色；
-		// 状态表 running 缺失时回退会话列表行；直属子代理在跑也算执行中。
-		const parityTasks = [{ path: 'Tasks/Parity.md', title: '状态一致性', status: 'open', customProperties: { dsh_sessions: ['s-a'] } }]
-		const renderParity = (statuses, sessions) => renderToStaticMarkup(React.createElement(internals.GraphView, {
-			tasks: parityTasks,
-			statuses: [{ value: 'open', color: '#808080' }],
-			index: internals.buildIndex(parityTasks),
-			selectedPath: '',
-			onSelect() {},
-			showDeps: true,
-			showProjects: true,
-			sessions,
-			sessionStatus: statuses,
-			onOpenSession() {},
-		}))
-		const emptySessions = { ids: [], byId: {} }
-		const otherPending = renderParity(new Map([['s-a', { running: false, pendingInteraction: { kind: 'custom' }, completionUnread: true, completionFailed: false }]]), emptySessions)
+		const paritySessions = { ids: [], byId: {} }
+		const otherPending = internals.sessionStatusView('s-a', paritySessions, new Map([
+			['s-a', { running: false, pendingInteraction: { kind: 'custom' }, completionUnread: true, completionFailed: false }],
+		]))
 		check('a non-listed pending kind keeps the unread session green',
-			otherPending.includes('fill="var(--dsw-alias-state-success-primary)"') && otherPending.includes('已完成（未读）'),
-			'green fill and unread title')
-		const rowRunning = renderParity(new Map([['s-a', { running: undefined, pendingInteraction: undefined, completionUnread: true, completionFailed: false }]]),
-			{ ids: ['s-a'], byId: { 's-a': { id: 's-a', running: true } } })
+			otherPending.state === 'done' && internals.sessionColorOfState(otherPending.state) === '#4ade80',
+			otherPending.state)
+		const rowRunning = internals.sessionStatusView('s-a',
+			{ ids: ['s-a'], byId: { 's-a': { id: 's-a', running: true } } },
+			new Map([['s-a', { running: undefined, pendingInteraction: undefined, completionUnread: true, completionFailed: false }]]))
 		check('status running falls back to the session row and outranks unread',
-			rowRunning.includes('fill="var(--dsw-alias-brand-primary)"') && rowRunning.includes('tng-pulse-node') && !rowRunning.includes('fill="var(--dsw-alias-state-success-primary)"'),
-			'brand pulse instead of green')
-		const childRunning = renderParity(new Map([['s-a', { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }]]),
+			rowRunning.state === 'running' && internals.sessionColorOfState(rowRunning.state) === '#60a5fa',
+			rowRunning.state)
+		const childRunning = internals.sessionStatusView('s-a',
 			{
 				ids: ['s-a'],
 				byId: { 's-a': { id: 's-a', running: false }, 's-child': { id: 's-child', running: true } },
 				projectionsBySession: { 's-a': { values: { subagentCatalog: [{ id: 's-child' }] } } },
-			})
+			},
+			new Map([['s-a', { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }]]))
 		check('a running child subagent shows ongoing like the sidebar',
-			childRunning.includes('fill="var(--dsw-alias-brand-primary)"') && childRunning.includes('tng-pulse-node') && !childRunning.includes('fill="var(--dsw-alias-state-success-primary)"'),
-			'ongoing with running child')
+			childRunning.state === 'running' && internals.sessionColorOfState(childRunning.state) === '#60a5fa' && childRunning.runningSubagents === 1,
+			childRunning.state)
 
-		// 已归档的会话不上图。
-		const archivedHtml = renderToStaticMarkup(React.createElement(internals.GraphView, {
-			tasks: boundTasks,
-			statuses: [{ value: 'open', color: '#808080' }, { value: 'done', color: '#00aa00' }],
-			index: internals.buildIndex(boundTasks),
-			selectedPath: '',
-			onSelect() {},
-			showDeps: true,
-			showProjects: true,
-			sessions: { ids: [], byId: {} },
-			sessionStatus: statusTable,
-			archivedIds: ['s-run'],
-			onOpenSession() {},
-		}))
-		check('archived sessions are not drawn',
-			(archivedHtml.match(/class="tng-session-node"/g) ?? []).length === 2,
-			`${(archivedHtml.match(/class="tng-session-node"/g) ?? []).length} session nodes`)
-
-		// 同一个会话绑多个任务：只画一个共享节点，向每个任务各连一条线。
 		const sharedTasks = [
 			{ path: 'Tasks/A.md', title: '任务 A', status: 'open', customProperties: { dsh_sessions: ['s-shared'] } },
 			{ path: 'Tasks/B.md', title: '任务 B', status: 'open', customProperties: { dsh_sessions: ['s-shared'] } },
 		]
-		const sharedHtml = renderToStaticMarkup(React.createElement(internals.GraphView, {
-			tasks: sharedTasks,
-			statuses: [{ value: 'open', color: '#808080' }],
-			index: internals.buildIndex(sharedTasks),
-			selectedPath: '',
-			onSelect() {},
-			showDeps: true,
-			showProjects: true,
-			sessions: { ids: [], byId: {} },
-			sessionStatus: new Map(),
-			onOpenSession() {},
-		}))
-		check('shared session drawn once with two links',
-			(sharedHtml.match(/class="tng-session-node"/g) ?? []).length === 1
-				&& (sharedHtml.match(/stroke-dasharray="2 3"/g) ?? []).length === 2,
-			`${(sharedHtml.match(/class="tng-session-node"/g) ?? []).length} node / ${(sharedHtml.match(/stroke-dasharray="2 3"/g) ?? []).length} links`)
+		const sharedScene = internals.buildScene3D(makeSceneGraph(sharedTasks), internals.indexTasksBySession(sharedTasks, []), statuses, 800, 600)
+		const sharedSession = sharedScene.sessions.get('s:s-shared')
+		check('shared session drawn once with two anchors',
+			sharedScene.sessions.size === 1 && sharedSession !== undefined && sharedSession.anchors.length === 2,
+			`${sharedScene.sessions.size} session / ${sharedSession?.anchors.length ?? 0} anchors`)
 	}
+
+if (typeof internals.taskSessionGlowState === 'function') {
+	const sessions = {
+		ids: ['s-tie-done', 's-tie-run', 's-run', 's-pending', 's-failed', 's-idle', 's-archived'],
+		byId: {
+			's-old-run': { id: 's-old-run', updatedAt: 10 },
+			's-new-done': { id: 's-new-done', updatedAt: 30 },
+			's-run': { id: 's-run', updatedAt: 20 },
+			's-pending': { id: 's-pending', updatedAt: 40 },
+			's-failed': { id: 's-failed', updatedAt: 50 },
+			's-idle': { id: 's-idle', updatedAt: 60 },
+			's-archived': { id: 's-archived', updatedAt: 99 },
+			's-tie-done': { id: 's-tie-done', updatedAt: 7 },
+			's-tie-run': { id: 's-tie-run', updatedAt: 7 },
+		},
+	}
+	const glowStatus = new Map([
+		['s-old-run', { running: true, completionUnread: false, completionFailed: false }],
+		['s-new-done', { running: false, completionUnread: true, completionFailed: false }],
+		['s-run', { running: true, completionUnread: false, completionFailed: false }],
+		['s-pending', { running: false, pendingInteraction: { kind: 'approval' }, completionUnread: false, completionFailed: false }],
+		['s-failed', { running: false, completionUnread: true, completionFailed: true }],
+		['s-idle', { running: false, completionUnread: false, completionFailed: false }],
+		['s-archived', { running: true, completionUnread: false, completionFailed: false }],
+		['s-tie-done', { running: false, completionUnread: true, completionFailed: false }],
+		['s-tie-run', { running: true, completionUnread: false, completionFailed: false }],
+	])
+	const taskOf = (ids) => ({ path: 'Tasks/Glow.md', title: '光晕测试', status: 'open', customProperties: { dsh_sessions: ids } })
+	check('latest running session makes task card breathe',
+		internals.taskSessionGlowState(taskOf(['s-run']), sessions, glowStatus, []) === 'running')
+	check('latest unread-done session wins over older running',
+		internals.taskSessionGlowState(taskOf(['s-old-run', 's-new-done']), sessions, glowStatus, []) === 'done')
+	check('latest pending and failed states win',
+		internals.taskSessionGlowState(taskOf(['s-run', 's-pending']), sessions, glowStatus, []) === 'pending'
+			&& internals.taskSessionGlowState(taskOf(['s-new-done', 's-failed']), sessions, glowStatus, []) === 'failed')
+	check('active session outranks a newer idle session',
+		internals.taskSessionGlowState(taskOf(['s-old-run', 's-idle']), sessions, glowStatus, []) === 'running'
+			&& internals.taskSessionGlowState(taskOf(['s-new-done', 's-idle']), sessions, glowStatus, []) === 'done')
+	check('task with only idle sessions stays unlit',
+		internals.taskSessionGlowState(taskOf(['s-idle']), sessions, glowStatus, []) === '')
+	check('archived sessions do not drive task card glow',
+		internals.taskSessionGlowState(taskOf(['s-run', 's-archived']), sessions, glowStatus, ['s-archived']) === 'running')
+	check('same updatedAt falls back to session list order',
+		internals.sessionIdsOf(taskOf('s-run')).join(',') === 's-run'
+			&& internals.latestTaskSessionId(taskOf(['s-tie-run', 's-tie-done']), sessions, []) === 's-tie-done'
+			&& internals.taskSessionGlowState(taskOf(['s-tie-run', 's-tie-done']), sessions, glowStatus, []) === 'done')
+	check('idle state maps to no glow',
+		internals.sessionGlowOfState('idle') === '' && internals.sessionGlowOfState('failed') === 'failed')
+
+	const kanbanTasks = [
+		{ path: 'Tasks/Run.md', title: '执行中卡片', status: 'open', customProperties: { dsh_sessions: ['s-old-run', 's-new-done'] } },
+		{ path: 'Tasks/Pending.md', title: '待审核卡片', status: 'open', customProperties: { dsh_sessions: ['s-pending'] } },
+		{ path: 'Tasks/Failed.md', title: '失败卡片', status: 'open', customProperties: { dsh_sessions: ['s-failed'] } },
+		{ path: 'Tasks/Idle.md', title: '空闲卡片', status: 'open', customProperties: { dsh_sessions: ['s-idle'] } },
+		{ path: 'Tasks/UnreadWithNewerIdle.md', title: '未读后建空闲', status: 'open', customProperties: { dsh_sessions: ['s-new-done', 's-idle'] } },
+	]
+	const kanbanHtml = renderToStaticMarkup(React.createElement(internals.KanbanView, {
+		tasks: kanbanTasks,
+		statuses: [{ value: 'open', color: '#808080' }],
+		selectedPath: '',
+		onOpen() {},
+		onMove() {},
+		movingPath: '',
+		sessions,
+		sessionStatus: glowStatus,
+		archivedIds: [],
+	}))
+	const cardGlows = [...kanbanHtml.matchAll(/class="tng-card"[^>]*data-glow="([^"]+)"/g)].map((match) => match[1])
+	check('kanban cards carry latest session glow attributes',
+		cardGlows.join(',') === 'done,pending,failed,done',
+		cardGlows.join(',') || 'none')
+}
+
+if (typeof internals.GraphOverview === 'function') {
+	const overviewTasks = [
+		{ path: 'Tasks/OverviewA.md', title: '2026-12-19-关系枢纽任务', status: 'open', customProperties: { dsh_sessions: ['s-hub'] } },
+		{ path: 'Tasks/OverviewB.md', title: '子任务 B', status: 'done', projects: ['[[Tasks/OverviewA]]'] },
+	]
+	const overviewHtml = renderToStaticMarkup(React.createElement(internals.GraphOverview, {
+		tasks: overviewTasks,
+		statuses: [{ value: 'open', color: '#808080' }, { value: 'done', color: '#00aa00' }],
+		index: internals.buildIndex(overviewTasks),
+		archivedIds: [],
+		onSelect() {},
+	}))
+	check('graph overview shows stats, hubs and interaction hints',
+		overviewHtml.includes('任务关系图谱') && overviewHtml.includes('连接枢纽')
+			&& overviewHtml.includes('class="tng-hub"') && overviewHtml.includes('关系枢纽任务')
+			&& overviewHtml.includes('拖拽空白旋转视角') && overviewHtml.includes('点击空白取消聚焦'),
+		overviewHtml.slice(0, 100))
+}
 
 if (typeof internals.layoutGraph === 'function') {
 	const nodes = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
@@ -1089,21 +1350,21 @@ if (typeof internals.layoutGraph === 'function') {
 	check('parent task sits inner, children outward', radii[0] < radii[1] && radii[1] < radii[2],
 		radii.map((value) => value.toFixed(1)).join(' < '))
 
-	// 优先级决定圈层：已完成的在最内圈，其次进行中、延迟、未开始。
+	// 状态决定圈层：进行中在最内圈，其次延迟、未开始，已完成的在最外圈。
 	const tiered = [
-		{ id: 'done' }, { id: 'running' }, { id: 'delayed' }, { id: 'open' },
+		{ id: 'running' }, { id: 'delayed' }, { id: 'open' }, { id: 'done' },
 	]
-	const tierMap = new Map([['done', 0], ['running', 1], ['delayed', 2], ['open', 3]])
+	const tierMap = new Map([['running', 0], ['delayed', 1], ['open', 2], ['done', 3]])
 	const zeroDepths = new Map(tiered.map((node) => [node.id, 0]))
 	const tieredPositions = internals.layoutGraph(tiered, [], 900, 700, zeroDepths, { spacing: 40, tierOf: tierMap })
 	const tierRadius = (id) => {
 		const index = tiered.findIndex((node) => node.id === id)
 		return Math.hypot(tieredPositions[index].x - 450, tieredPositions[index].y - 350)
 	}
-	check('higher priority tasks sit closer to the centre',
-		tierRadius('done') < tierRadius('running') && tierRadius('running') < tierRadius('delayed')
-			&& tierRadius('delayed') < tierRadius('open'),
-		['done', 'running', 'delayed', 'open'].map((id) => `${id}=${tierRadius(id).toFixed(0)}`).join(' < '))
+	check('completed tasks sit on the outermost ring',
+		tierRadius('running') < tierRadius('delayed') && tierRadius('delayed') < tierRadius('open')
+			&& tierRadius('open') < tierRadius('done'),
+		['running', 'delayed', 'open', 'done'].map((id) => `${id}=${tierRadius(id).toFixed(0)}`).join(' < '))
 
 	// 间距可调：间距越大，整张图铺得越开。
 	const tight = internals.layoutGraph(nodes, links, 800, 600, depths, { spacing: 24 })
@@ -1177,7 +1438,7 @@ if (typeof internals.statusTier === 'function') {
 	]
 	const tiers = ['done', 'in-progress', 'delay', 'open', 'custom-thing']
 		.map((status) => internals.statusTier({ status }, statuses))
-	check('task status sets the ring tier', tiers.join(',') === '0,1,2,3,3', tiers.join(','))
+	check('task status sets the ring tier with completed outermost', tiers.join(',') === '3,0,1,2,2', tiers.join(','))
 }
 
 if (typeof internals.spacingOf === 'function') {
@@ -1264,6 +1525,38 @@ if (typeof internals.resolveFocus === 'function') {
 	check('hover session highlights its task chain',
 		onSession.sessions.has('s3') && onSession.tasks.has('C') && onSession.tasks.has('P'),
 		`tasks=${[...onSession.tasks].join(',')} sessions=${[...onSession.sessions].join(',')}`)
+}
+
+if (typeof internals.taskSessionSwitchRows === 'function') {
+	const sessions = {
+		ids: ['s-old', 's-current', 's-other', 's-archived'],
+		byId: {
+			's-old': { displayTitle: '旧会话', updatedAt: 1 },
+			's-current': { displayTitle: '当前会话', updatedAt: 3 },
+			's-other': { displayTitle: '另一会话', updatedAt: 2 },
+			's-archived': { displayTitle: '归档会话', updatedAt: 4 },
+		},
+	}
+	const status = new Map([
+		['s-current', { running: true, completionUnread: false, completionFailed: false }],
+		['s-old', { running: false, completionUnread: true, completionFailed: false }],
+		['s-other', { running: false, completionUnread: false, completionFailed: false }],
+	])
+	const rows = internals.taskSessionSwitchRows(
+		['s-old', 's-current', 's-other', 's-archived', 's-deleted'],
+		's-current', sessions, status, ['s-archived'],
+	)
+	check('task view session switcher filters and orders related sessions',
+		rows.map((row) => row.id).join(',') === 's-current,s-old,s-other'
+			&& rows[0].current === true && rows[0].state === 'running' && rows[0].color === '#60a5fa'
+			&& rows[1].state === 'done' && rows[1].color === '#4ade80'
+			&& rows[2].state === 'idle' && rows[2].title === '另一会话',
+		rows.map((row) => `${row.id}:${row.state}`).join(','))
+	const fallback = internals.taskSessionSwitchRows(['missing-current'], 'missing-current', { ids: [], byId: {} }, new Map(), [])
+	check('task view session switcher keeps current missing session as fallback',
+		fallback.length === 1 && fallback[0].id === 'missing-current'
+			&& fallback[0].title === 'missing-current' && fallback[0].current === true,
+		JSON.stringify(fallback))
 }
 
 if (typeof internals.TaskView === 'function') {

@@ -34,9 +34,22 @@ window.__ModuleLoader__.load({
 		const GAP_KEY = 'dsh-tasknotes-graph.spacing'
 		/** 左下角说明的显示选择记在 localStorage，刷新后保留。 */
 		const LEGEND_KEY = 'dsh-tasknotes-graph.showLegend'
+		/** 显示设置各项开关的 localStorage 键。 */
+		const SHOW_DONE_KEY = 'dsh-tasknotes-graph.showDone'
+		const SHOW_SESSIONS_KEY = 'dsh-tasknotes-graph.showSessions'
 		/** 布局变化时的位移动画时长。 */
 		const MOVE_MS = 520
-
+		/** 图上任务标签的字号与行高（与 CSS 中的 .tng-node-label 保持一致）。 */
+		const LABEL_FONT_SIZE = 12
+		const LABEL_LINE_HEIGHT = 15
+		/** 会话节点状态色：深色星图上的固定调色，与 DSH 外层主题解耦。 */
+		const SESSION_COLORS = {
+			pending: '#f5b94a',
+			running: '#60a5fa',
+			done: '#4ade80',
+			failed: '#fb7185',
+			idle: '#6b7c99',
+		}
 		/* ------------------------------------------------------------------ */
 		/* 样式                                                                */
 		/* ------------------------------------------------------------------ */
@@ -60,44 +73,88 @@ window.__ModuleLoader__.load({
 .tng-pane-title { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tng-empty { padding: 24px 16px; color: var(--dsw-alias-label-secondary); line-height: 1.7; }
 .tng-error { margin: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); font-size: 12px; white-space: pre-wrap; }
-.tng-graph-wrap { position: relative; flex: 1 1 auto; min-height: 280px; overflow: hidden; }
-.tng-graph { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.tng-graph-wrap {
+  position: relative; flex: 1 1 auto; min-height: 280px; overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 46%, rgba(48, 82, 150, .27) 0%, rgba(20, 34, 70, .18) 34%, transparent 68%),
+    radial-gradient(circle at 81% 18%, rgba(124, 70, 182, .16), transparent 36%),
+    radial-gradient(circle at 18% 82%, rgba(18, 132, 130, .12), transparent 40%),
+    linear-gradient(160deg, #070b17 0%, #040711 55%, #070a13 100%);
+  color-scheme: dark;
+}
+.tng-graph-wrap::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background: radial-gradient(ellipse at center, transparent 46%, rgba(2, 4, 10, .34) 100%);
+  box-shadow: inset 0 0 110px rgba(0, 0, 0, .38);
+}
+.tng-graph { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .tng-graph[data-dragging='true'] { cursor: grabbing; }
-.tng-legend { position: absolute; left: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--dsw-alias-label-secondary); background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; padding: 6px 9px; pointer-events: none; }
-.tng-legend-row { display: flex; align-items: center; gap: 6px; }
-.tng-legend-swatch { width: 12px; height: 2px; border-radius: 1px; }
+.tng-node-hit {
+  position: absolute; left: 0; top: 0; z-index: 2; margin: 0; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: transparent; font-size: 0; cursor: pointer; visibility: hidden;
+  appearance: none; -webkit-appearance: none; touch-action: manipulation;
+}
+.tng-node-hit:focus-visible { outline: 2px solid rgba(142, 190, 255, .9); outline-offset: 3px; }
+.tng-graph-wrap > .tng-empty { color: #b6c5e2; padding: 24px 16px; }
+.tng-legend {
+  position: absolute; left: 16px; bottom: 16px; z-index: 3; display: flex; flex-direction: column; gap: 5px;
+  max-width: 300px; padding: 10px 12px 9px; border: 1px solid rgba(149, 174, 222, .18); border-radius: 12px;
+  color: #cbd8ef; background: rgba(7, 12, 25, .78); box-shadow: 0 12px 34px rgba(0, 0, 0, .32);
+  backdrop-filter: blur(10px); font-size: 11px; line-height: 1.45; pointer-events: none;
+}
+.tng-legend-title { font-size: 10px; letter-spacing: .16em; color: #8396b9; margin-bottom: 1px; }
+.tng-legend-row { display: flex; align-items: flex-start; gap: 7px; }
+.tng-legend-row > :first-child { flex: 0 0 auto; margin-top: 4px; }
+.tng-legend-swatch { width: 13px; height: 2px; border-radius: 1px; }
+.tng-legend-dots { display: inline-flex; align-items: center; gap: 3px; margin-top: 5px !important; }
+.tng-legend-dots i { width: 5px; height: 5px; border-radius: 50%; display: block; }
+.tng-legend-divider { height: 1px; background: rgba(149, 174, 222, .14); margin: 2px 0 1px; }
+.tng-legend-stats { color: #8fa3c4; font-size: 10px; letter-spacing: .02em; }
+.tng-legend[data-position='top'] { top: 16px; bottom: auto; }
 /* 圈层示意：外圈 + 实心内点，表示「越往内优先级越高」。 */
-.tng-legend-ring { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--dsw-alias-brand-primary); flex: 0 0 auto; }
-/* 标签平时半透明，只当提示用，不压住节点与连线；悬停/选中时才完全显形。 */
-.tng-node-label { font-size: 10px; fill: var(--dsw-alias-label-primary); pointer-events: none; user-select: none; opacity: .5; transition: opacity .16s ease; }
-.tng-node[data-focus='true'] .tng-node-label { opacity: 1; }
-.tng-node[data-soft='true'] .tng-node-label { opacity: .3; }
-.tng-node { transition: opacity .16s ease, filter .16s ease; }
-.tng-edge { transition: opacity .16s ease, stroke-width .16s ease; }
-.tng-float { animation: tng-drift 6s ease-in-out infinite; will-change: transform; }
-@keyframes tng-drift {
-  0%, 100% { transform: translate(0, 0); }
-  50% { transform: translate(1.2px, -2.6px); }
+.tng-legend-ring { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid #86b3ff; box-shadow: inset 0 0 0 3px rgba(134, 179, 255, .22); }
+.tng-graph-hint {
+  position: absolute; right: 16px; bottom: 16px; z-index: 3; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid rgba(149, 174, 222, .13); color: #8296b8; background: rgba(7, 12, 25, .58);
+  font-size: 10px; letter-spacing: .02em; white-space: nowrap; pointer-events: none; backdrop-filter: blur(6px);
 }
-/* 会话节点：正在执行时呼吸，边流动 */
-@keyframes tng-breathe {
-  0%, 100% { opacity: .45; }
-  50% { opacity: 1; }
+@media (max-width: 1180px) {
+  .tng-graph-hint { display: none; }
 }
-@keyframes tng-flow {
-  to { stroke-dashoffset: -24; }
+.tng-overview { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 24px 20px 28px; }
+.tng-overview-kicker { font-size: 10px; letter-spacing: .16em; color: var(--dsw-alias-label-secondary); }
+.tng-overview-title { margin: 8px 0 6px; font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif; font-size: 24px; font-weight: 500; line-height: 1.3; letter-spacing: .01em; }
+.tng-overview-sub { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.tng-overview-desc { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.75; margin: 16px 0 18px; }
+.tng-overview-stats { display: flex; border-top: 1px solid var(--dsw-alias-border-l1); border-bottom: 1px solid var(--dsw-alias-border-l1); margin-bottom: 20px; }
+.tng-overview-stat { flex: 1 1 0; padding: 10px 0 10px 14px; border-left: 1px solid var(--dsw-alias-border-l1); min-width: 0; }
+.tng-overview-stat:first-child { border-left: none; padding-left: 0; }
+.tng-overview-stat-label { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.tng-overview-stat-value { margin-top: 2px; font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif; font-size: 22px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.tng-overview-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; font-weight: 500; }
+.tng-overview-sort { font-size: 10px; font-weight: 400; color: var(--dsw-alias-label-secondary); }
+.tng-hub-list { display: flex; flex-direction: column; gap: 1px; }
+.tng-hub { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 6px; border: none; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-primary); text-align: left; cursor: pointer; }
+.tng-hub:hover { background: var(--dsw-alias-bg-layer-2); }
+.tng-hub-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+.tng-hub-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.tng-hub-bar { flex: 0 0 auto; width: 54px; height: 3px; border-radius: 2px; overflow: hidden; background: var(--dsw-alias-border-l1); }
+.tng-hub-bar i { display: block; height: 100%; border-radius: 2px; opacity: .72; }
+.tng-hub-count { flex: 0 0 auto; width: 18px; text-align: right; color: var(--dsw-alias-label-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tng-overview-foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.75; }
+@media (max-width: 1120px) {
+  .tng-pane { flex-basis: 320px; width: 320px; max-width: 44%; }
+  .tng-overview { padding: 18px 14px 22px; }
+  .tng-overview-title { font-size: 21px; }
+  .tng-overview-desc { margin: 12px 0 14px; }
+  .tng-overview-stats { margin-bottom: 16px; }
+  .tng-legend { left: 10px; bottom: 10px; max-width: 242px; padding: 8px 10px; gap: 4px; font-size: 10px; }
+  .tng-legend-title { display: none; }
 }
-.tng-pulse-node { animation: tng-breathe 1.9s ease-in-out infinite; }
-.tng-pulse-edge {
-  stroke-dasharray: 5 5;
-  animation: tng-flow .7s linear infinite;
-}
-.tng-session-node { cursor: pointer; }
-.tng-session-label { font-size: 9px; fill: var(--dsw-alias-label-secondary); pointer-events: none; user-select: none; }
-@media (prefers-reduced-motion: reduce) {
-  .tng-pulse-node, .tng-pulse-edge { animation: none; }
-  .tng-float { animation: none; }
-  .tng-node, .tng-edge, .tng-node-label { transition: none; }
+@media (max-width: 900px) {
+  .tng-pane { flex-basis: 280px; width: 280px; max-width: 42%; }
+  .tng-overview-desc, .tng-overview-foot { display: none; }
+  .tng-legend { max-width: 216px; }
 }
 .tng-kanban { flex: 1 1 auto; min-height: 0; display: flex; gap: 10px; padding: 10px 12px; overflow-x: auto; align-items: flex-start; }
 .tng-column { flex: 0 0 220px; max-height: 100%; display: flex; flex-direction: column; min-height: 60px; background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; }
@@ -105,13 +162,13 @@ window.__ModuleLoader__.load({
 .tng-column-head { display: flex; align-items: center; gap: 6px; padding: 7px 9px; font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--dsw-alias-border-l1); }
 .tng-count { color: var(--dsw-alias-label-secondary); font-weight: 400; }
 .tng-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
-.tng-cards { overflow-y: auto; padding: 7px; display: flex; flex-direction: column; gap: 7px; min-height: 40px; }
-.tng-card { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); border-radius: 8px; padding: 7px 9px; cursor: pointer; }
+.tng-cards { overflow-y: auto; padding: 10px 11px; display: flex; flex-direction: column; gap: 9px; min-height: 40px; }
+.tng-card { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); border-radius: 8px; padding: 7px 9px; cursor: pointer; transition: border-color .18s ease, box-shadow .18s ease; }
 .tng-card:hover { border-color: var(--dsw-alias-border-l2); }
 .tng-card[data-selected='true'] { border-color: var(--dsw-alias-brand-primary); }
 .tng-card-title { font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .tng-card-meta { margin-top: 5px; font-size: 11px; color: var(--dsw-alias-label-secondary); display: flex; gap: 6px; flex-wrap: wrap; }
-.tng-detail { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px 28px; }
+.tng-detail { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 14px 28px; }
 .tng-detail h1 { font-size: 15px; margin: 0 0 8px; line-height: 1.45; }
 .tng-meta { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 12px; margin: 8px 0 12px; }
 .tng-meta dt { color: var(--dsw-alias-label-secondary); white-space: nowrap; }
@@ -130,10 +187,25 @@ window.__ModuleLoader__.load({
 .tng-md blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
 .tng-md a { color: var(--dsw-alias-brand-primary); text-decoration: none; }
 .tng-md hr { border: none; border-top: 1px solid var(--dsw-alias-border-l1); margin: 10px 0; }
-.tng-session { display: flex; align-items: center; gap: 8px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1); margin-bottom: 6px; background: var(--dsw-alias-bg-base); }
+.tng-session { display: flex; align-items: center; gap: 8px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1); margin-bottom: 7px; background: var(--dsw-alias-bg-base); transition: border-color .18s ease, box-shadow .18s ease; }
 .tng-session-main { flex: 1 1 auto; min-width: 0; cursor: pointer; }
 .tng-session-title { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tng-session-sub { font-size: 11px; color: var(--dsw-alias-label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 看板卡片与右侧关联会话：按会话状态泛对应颜色的光晕。 */
+.tng-card[data-glow='done'], .tng-session[data-glow='done'] { border-color: rgba(74, 222, 128, .72); box-shadow: 0 0 0 1px rgba(74, 222, 128, .4), 0 0 10px rgba(74, 222, 128, .46); }
+.tng-card[data-glow='pending'], .tng-session[data-glow='pending'] { border-color: rgba(245, 185, 74, .76); box-shadow: 0 0 0 1px rgba(245, 185, 74, .42), 0 0 10px rgba(245, 185, 74, .46); }
+.tng-card[data-glow='failed'], .tng-session[data-glow='failed'] { border-color: rgba(251, 113, 133, .78); box-shadow: 0 0 0 1px rgba(251, 113, 133, .44), 0 0 10px rgba(251, 113, 133, .48); }
+.tng-card[data-glow='running'], .tng-session[data-glow='running'] { border-color: rgba(96, 165, 250, .7); animation: tng-glow-breathe 2.2s ease-in-out infinite; }
+@keyframes tng-glow-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(96, 165, 250, .24), 0 0 4px rgba(96, 165, 250, .12); border-color: rgba(96, 165, 250, .46); }
+  50% { box-shadow: 0 0 0 1px rgba(96, 165, 250, .6), 0 0 11px 1px rgba(96, 165, 250, .5); border-color: rgba(96, 165, 250, .92); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tng-card[data-glow='running'], .tng-session[data-glow='running'] {
+    animation: none; border-color: rgba(96, 165, 250, .72);
+    box-shadow: 0 0 0 1px rgba(96, 165, 250, .42), 0 0 10px rgba(96, 165, 250, .4);
+  }
+}
 .tng-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
 .tng-input { flex: 1 1 160px; min-width: 110px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
 .tng-select { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; padding: 3px 6px; font-size: 12px; max-width: 190px; }
@@ -281,11 +353,13 @@ window.__ModuleLoader__.load({
 		/* 布局                                                                */
 		/* ------------------------------------------------------------------ */
 
-		/** 优先级档位：数字越小越靠内圈。 */
-		const TIER_DONE = 0
-		const TIER_RUNNING = 1
-		const TIER_DELAYED = 2
-		const TIER_OPEN = 3
+		/** 圈层档位：数字越小越靠内圈；已完成的放在最外圈。 */
+		const TIER_RUNNING = 0
+		const TIER_DELAYED = 1
+		const TIER_OPEN = 2
+		const TIER_DONE = 3
+		/** `none` 任务节点使用的淡绿色（与已完成节点交换配色）。 */
+		const NONE_NODE_COLOR = '#a5e6a3'
 
 		/**
 		 * 把任意输入收成合法的间距值。
@@ -374,36 +448,42 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * 读上次的「显示左下角说明」选择。
-		 * @returns 是否显示；没存过时默认显示。
+		 * 读取持久化的布尔显示开关；没存过或存储不可用时回退默认值。
+		 * @param key - localStorage 键。
+		 * @param fallback - 未设置时的默认值。
+		 * @returns 当前开关值。
 		 */
-		function readShowLegend() {
+		function readStoredFlag(key, fallback) {
 			try {
-				return window.localStorage.getItem(LEGEND_KEY) !== '0'
+				const raw = window.localStorage.getItem(key)
+				if (raw === '1') return true
+				if (raw === '0') return false
+				return fallback
 			} catch {
-				return true
+				return fallback
 			}
 		}
 
 		/**
-		 * 记住「显示左下角说明」选择。
-		 * @param value - 是否显示。
+		 * 持久化布尔显示开关。
+		 * @param key - localStorage 键。
+		 * @param value - 开关值。
 		 */
-		function writeShowLegend(value) {
+		function writeStoredFlag(key, value) {
 			try {
-				window.localStorage.setItem(LEGEND_KEY, value ? '1' : '0')
+				window.localStorage.setItem(key, value ? '1' : '0')
 			} catch {
 				// 隐私模式或配额不足时只是不记忆偏好。
 			}
 		}
 
 		/**
-		 * 任务状态的优先级档位：已完成在最内圈，其次正在执行、延迟，最后是未开始的。
+		 * 任务状态的圈层档位：正在执行在最内圈，其次延迟、未开始，已完成在最外圈。
 		 * 状态按 TaskNotes 的默认取值识别（`done` / `in-progress` / `delay`），
 		 * 自定义状态按 `isCompleted` 与关键字归位，认不出来的算作未开始。
 		 * @param task - 任务对象。
 		 * @param statuses - TaskNotes 的状态定义。
-		 * @returns 0..3 的档位。
+		 * @returns 0..3 的档位（数字越大越靠外）。
 		 */
 		function statusTier(task, statuses) {
 			const hit = (statuses ?? []).find((entry) => entry?.value === task?.status || entry?.id === task?.status)
@@ -412,6 +492,81 @@ window.__ModuleLoader__.load({
 			if (/^(in-?progress|doing|running|active)$/.test(value)) return TIER_RUNNING
 			if (/^(delay|delayed|blocked|on-hold|overdue)$/.test(value)) return TIER_DELAYED
 			return TIER_OPEN
+		}
+
+		/**
+		 * 任务状态对应的展示色；未知状态回退到中性色。
+		 * @param status - 任务状态值。
+		 * @param statuses - TaskNotes 状态定义。
+		 * @returns 颜色值。
+		 */
+		function statusColorOf(status, statuses) {
+			const hit = (statuses ?? []).find((entry) => entry.value === status || entry.id === status)
+			return hit?.color ?? '#8796b4'
+		}
+
+		/**
+		 * `none` 状态配置的颜色；未配置该状态时回退浅灰 `#cccccc`。
+		 * @param statuses - TaskNotes 的状态定义。
+		 * @returns 颜色值。
+		 */
+		function noneStatusColorOf(statuses) {
+			const hit = (statuses ?? []).find((entry) => entry?.value === 'none' || entry?.id === 'none')
+			return hit?.color ?? '#cccccc'
+		}
+
+		/**
+		 * 任务在 Task Graph 里的展示色：已完成节点与 `none` 任务节点交换配色，
+		 * 其余沿用状态色。
+		 * @param task - 任务对象。
+		 * @param statuses - TaskNotes 的状态定义。
+		 * @returns 颜色值。
+		 */
+		function taskNodeColor(task, statuses) {
+			if (statusTier(task, statuses) === TIER_DONE) return noneStatusColorOf(statuses)
+			if (String(task?.status ?? '').trim().toLowerCase() === 'none') return NONE_NODE_COLOR
+			return statusColorOf(task?.status, statuses)
+		}
+
+		/**
+		 * 工具栏标题搜索过滤：始终排除归档任务，不套用任何侧边栏显示开关。
+		 * 看板与关系图共用这一步。
+		 * @param tasks - 任务列表。
+		 * @param query - 标题关键字（忽略大小写，空串不过滤）。
+		 * @returns 过滤后的任务。
+		 */
+		function filterTasksByQuery(tasks, query) {
+			const needle = String(query ?? '').trim().toLowerCase()
+			return (tasks ?? []).filter((task) => {
+				if (task?.archived === true) return false
+				if (needle === '') return true
+				return String(task?.title ?? '').toLowerCase().includes(needle)
+			})
+		}
+
+		/**
+		 * 关系图的状态筛选：关闭「关系图含已完成」时排除已完成状态任务。
+		 * 看板不使用这个过滤，始终显示所有状态的任务。
+		 * @param tasks - 已按标题搜索过滤的任务。
+		 * @param statuses - TaskNotes 的状态定义。
+		 * @param showDone - 是否显示已完成任务。
+		 * @returns 关系图可见任务。
+		 */
+		function filterGraphTasks(tasks, statuses, showDone) {
+			const list = tasks ?? []
+			if (showDone === true) return list
+			return list.filter((task) => statusTier(task, statuses) !== TIER_DONE)
+		}
+
+		/**
+		 * 任务节点半径：关联越多略大，顶层任务略大。
+		 * @param degree - 节点关联边数。
+		 * @param depth - 父子层级（0 为顶层）。
+		 * @returns 节点半径。
+		 */
+		function nodeRadius(degree, depth) {
+			const count = Number.isFinite(degree) ? Math.max(0, degree) : 0
+			return 5 + Math.min(5, count * 0.9) + (depth === 0 ? 1 : 0)
 		}
 
 		/**
@@ -474,7 +629,7 @@ window.__ModuleLoader__.load({
 		/**
 		 * 计算节点坐标。
 		 *
-		 * 圈层按「优先级（任务状态）为主序、父子层级为次序」排序：内圈优先级更高，
+		 * 圈层按「任务状态档位为主序、父子层级为次序」排序：进行中在内，已完成在最外，
 		 * 同一优先级里父任务在子任务内侧。每圈半径取「刚好排得下这一圈节点」的圆周，
 		 * 圈与圈之间只隔一个间距，因此整张图会一直往中心收，收到间距不允许为止。
 		 * 落位时先在圈上按角度铺开，再用斥力 + 弹簧**只沿圆周**微调：
@@ -504,7 +659,7 @@ window.__ModuleLoader__.load({
 				return Number.isFinite(value) ? value : 0
 			})
 
-			// 圈层：每个优先级一档——已完成在最内圈，其次是正在执行、延迟，未开始的在最外圈。
+			// 圈层：每个优先级一档——正在执行在最内圈，其次延迟、未开始，已完成的在最外圈。
 			const { groups, ringRadius, maxDepth, offsetSpan } = planRings(tiers, depths, spacing)
 			const depthOffsetOf = (index) => (maxDepth === 0 ? 0 : (depths[index] / maxDepth - 0.5) * offsetSpan)
 			const maxRadius = Math.max(spacing * 2, Math.min(width, height) / 2 - 40)
@@ -972,63 +1127,1732 @@ window.__ModuleLoader__.load({
 		/* ------------------------------------------------------------------ */
 
 		/** 关系图视图。 */
+		/** Canvas 3D 场景与屏幕叠加层共用的几何、文字和相机常量。 */
+		const TAU = Math.PI * 2
+		const LABEL_FONT_FAMILY = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif'
+		const GRAPH_FOV_Y = 40
+		const DEFAULT_CAMERA_YAW = -0.38
+		const DEFAULT_CAMERA_PITCH = 0.3
+		const FOCUS_CAMERA_ZOOM = 0.62
+		const CANVAS_CLICK_TRAVEL = 4
+		const LIGHT_3D = { x: -0.42, y: 0.74, z: 0.52 }
+
+		/**
+		 * 将 CSS 颜色解析为 RGB 三元组，供 Canvas 调色。
+		 * @param value - `#rgb` / `#rrggbb` / `rgb(...)` 等 CSS 颜色。
+		 * @returns `[r, g, b]`，无法解析时回退中性蓝灰。
+		 */
+		function colorRgb(value) {
+			const text = String(value ?? '').trim()
+			const short = /^#([\da-f])([\da-f])([\da-f])$/i.exec(text)
+			if (short !== null) {
+				return [0, 1, 2].map((index) => parseInt(short[index + 1] + short[index + 1], 16))
+			}
+			const full = /^#([\da-f]{6})$/i.exec(text)
+			if (full !== null) {
+				const number = parseInt(full[1], 16)
+				return [(number >> 16) & 255, (number >> 8) & 255, number & 255]
+			}
+			const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(text)
+			if (rgb !== null) {
+				return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])].map((channel) => Math.max(0, Math.min(255, channel)))
+			}
+			return [135, 150, 180]
+		}
+
+		/**
+		 * 把 RGB 和透明度转成 Canvas 可用的 rgba 字符串。
+		 * @param rgb - RGB 三元组。
+		 * @param alpha - 透明度 0–1。
+		 * @returns CSS 颜色。
+		 */
+		function rgbaCss(rgb, alpha) {
+			const a = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 1))
+			return `rgba(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])},${a.toFixed(3)})`
+		}
+
+		/**
+		 * 线性混合两个 RGB 颜色。
+		 * @param a - 起始 RGB。
+		 * @param b - 目标 RGB。
+		 * @param t - 混合比例 0–1。
+		 * @returns 混合后的 RGB。
+		 */
+		function mixRgb(a, b, t) {
+			const ratio = Math.max(0, Math.min(1, t))
+			return [0, 1, 2].map((index) => a[index] + (b[index] - a[index]) * ratio)
+		}
+
+		/**
+		 * 按受光强度提亮/压暗基色：阴影侧乘系数，高光侧向白色混合。
+		 * @param base - 基色 RGB。
+		 * @param lum - 光照强度（约 0.5–1.4）。
+		 * @returns 着色后的 RGB。
+		 */
+		function shadeRgb(base, lum) {
+			const light = Math.max(0.25, Math.min(1.35, lum))
+			if (light <= 1) return base.map((channel) => channel * light)
+			const mix = Math.min(0.58, light - 1)
+			return base.map((channel) => channel + (255 - channel) * mix)
+		}
+
+		/**
+		 * 根据任意字符串生成稳定的 0–1 小数，用于节点深度、自转初相和曲率。
+		 * @param seed - 任意字符串。
+		 * @returns 0–1 的确定性小数。
+		 */
+		function hashFraction(seed) {
+			let hash = 2166136261
+			for (const char of String(seed ?? '')) {
+				hash ^= char.codePointAt(0) ?? 0
+				hash = Math.imul(hash, 16777619)
+			}
+			return (hash >>> 0) / 4294967296
+		}
+
+		/**
+		 * 归一化三维向量。
+		 * @param x - X 分量。
+		 * @param y - Y 分量。
+		 * @param z - Z 分量。
+		 * @returns 单位向量对象。
+		 */
+		function norm3(x, y, z) {
+			const length = Math.hypot(x, y, z) || 1
+			return { x: x / length, y: y / length, z: z / length }
+		}
+
+		/**
+		 * 三维向量叉乘。
+		 * @param a - 向量 A。
+		 * @param b - 向量 B。
+		 * @returns 叉乘结果。
+		 */
+		function cross3(a, b) {
+			return {
+				x: a.y * b.z - a.z * b.y,
+				y: a.z * b.x - a.x * b.z,
+				z: a.x * b.y - a.y * b.x,
+			}
+		}
+
+		/**
+		 * 按 X→Y→Z 顺序旋转向量。
+		 * @param point - 原始向量。
+		 * @param rotation - `{ cx, sx, cy, sy, cz, sz }` 正余弦集合。
+		 * @returns 旋转后的向量。
+		 */
+		function rotate3(point, rotation) {
+			const y1 = point.y * rotation.cx - point.z * rotation.sx
+			const z1 = point.y * rotation.sx + point.z * rotation.cx
+			const x2 = point.x * rotation.cy + z1 * rotation.sy
+			const z2 = -point.x * rotation.sy + z1 * rotation.cy
+			const x3 = x2 * rotation.cz - y1 * rotation.sz
+			const y3 = x2 * rotation.sz + y1 * rotation.cz
+			return { x: x3, y: y3, z: z2 }
+		}
+
+		/**
+		 * 创建一次旋转的正余弦集合。
+		 * @param ax - X 轴角度。
+		 * @param ay - Y 轴角度。
+		 * @param az - Z 轴角度。
+		 * @returns 可复用的旋转参数。
+		 */
+		function makeRotation(ax, ay, az) {
+			return {
+				cx: Math.cos(ax), sx: Math.sin(ax),
+				cy: Math.cos(ay), sy: Math.sin(ay),
+				cz: Math.cos(az), sz: Math.sin(az),
+			}
+		}
+
+		/**
+		 * 构造单位晶体网格（顶点 + 三角面 + 外法线）。
+		 * @param kind - `icosahedron` / `octahedron` / `tetrahedron` / `sphere` / `obsidian`。
+		 * @returns `{ vertices, faces }`。
+		 */
+		function buildMesh(kind) {
+			let rawVertices = []
+			let rawFaces = []
+			if (kind === 'octahedron') {
+				rawVertices = [
+					[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+				]
+				rawFaces = [
+					[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4],
+					[2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5],
+				]
+			} else if (kind === 'tetrahedron') {
+				rawVertices = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]
+				rawFaces = [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]]
+			} else if (kind === 'sphere') {
+				const latSteps = 6
+				const lonSteps = 10
+				for (let lat = 0; lat <= latSteps; lat += 1) {
+					const phi = -Math.PI / 2 + (Math.PI * lat) / latSteps
+					for (let lon = 0; lon < lonSteps; lon += 1) {
+						const theta = (TAU * lon) / lonSteps
+						rawVertices.push([
+							Math.cos(phi) * Math.cos(theta),
+							Math.sin(phi),
+							Math.cos(phi) * Math.sin(theta),
+						])
+					}
+				}
+				for (let lat = 0; lat < latSteps; lat += 1) {
+					for (let lon = 0; lon < lonSteps; lon += 1) {
+						const a = lat * lonSteps + lon
+						const b = lat * lonSteps + ((lon + 1) % lonSteps)
+						const c = (lat + 1) * lonSteps + lon
+						const d = (lat + 1) * lonSteps + ((lon + 1) % lonSteps)
+						rawFaces.push([a, c, d], [a, d, b])
+					}
+				}
+			} else if (kind === 'obsidian') {
+				// 不规则多面体黑曜石：尖顶 + 三圈错位切面，保留原始非均匀轮廓。
+				rawVertices = [
+					[0.14, 1.10, 0.03],
+					[0.60, 0.48, 0.10], [0.28, 0.54, 0.62], [-0.34, 0.46, 0.52],
+					[-0.62, 0.50, -0.04], [-0.22, 0.44, -0.60], [0.42, 0.50, -0.46],
+					[0.82, -0.06, 0.14], [0.34, -0.18, 0.84], [-0.48, -0.04, 0.76],
+					[-0.86, -0.14, 0.02], [-0.36, -0.20, -0.82], [0.46, -0.08, -0.78],
+					[0.56, -0.66, 0.10], [0.14, -0.80, 0.52], [-0.38, -0.74, 0.44],
+					[-0.52, -0.70, -0.05], [-0.16, -0.80, -0.48], [0.34, -0.68, -0.40],
+					[-0.04, -1.04, 0.02],
+				]
+				for (let index = 0; index < 6; index += 1) {
+					const next = (index + 1) % 6
+					rawFaces.push([0, 1 + index, 1 + next])
+					rawFaces.push([1 + index, 7 + index, 7 + next], [1 + index, 7 + next, 1 + next])
+					rawFaces.push([7 + index, 13 + index, 13 + next], [7 + index, 13 + next, 7 + next])
+					rawFaces.push([19, 13 + next, 13 + index])
+				}
+			} else {
+				const t = (1 + Math.sqrt(5)) / 2
+				rawVertices = [
+					[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+					[0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+					[t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1],
+				]
+				rawFaces = [
+					[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+					[1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+					[3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+					[4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+				]
+			}
+			const vertices = rawVertices.map((vertex) => (kind === 'obsidian'
+				? { x: vertex[0], y: vertex[1], z: vertex[2] }
+				: norm3(vertex[0], vertex[1], vertex[2])))
+			const faces = []
+			for (const face of rawFaces) {
+				const a = vertices[face[0]]
+				const b = vertices[face[1]]
+				const c = vertices[face[2]]
+				const ab = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }
+				const ac = { x: c.x - a.x, y: c.y - a.y, z: c.z - a.z }
+				const cross = cross3(ab, ac)
+				const area = Math.hypot(cross.x, cross.y, cross.z)
+				if (area < 1e-5) continue
+				let normal = { x: cross.x / area, y: cross.y / area, z: cross.z / area }
+				const centroid = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3, z: (a.z + b.z + c.z) / 3 }
+				if (normal.x * centroid.x + normal.y * centroid.y + normal.z * centroid.z < 0) {
+					normal = { x: -normal.x, y: -normal.y, z: -normal.z }
+				}
+				faces.push({ a: face[0], b: face[1], c: face[2], normal })
+			}
+			return { vertices, faces }
+		}
+
+		const MESH_CACHE = new Map()
+
+		/**
+		 * 按名称取缓存的单位网格。
+		 * @param kind - 网格名称。
+		 * @returns `{ vertices, faces }`。
+		 */
+		function meshOf(kind) {
+			if (!MESH_CACHE.has(kind)) MESH_CACHE.set(kind, buildMesh(kind))
+			return MESH_CACHE.get(kind)
+		}
+
+		/**
+		 * 圈层对应的三维晶体形状。
+		 * @param tier - 任务的 `statusTier`。
+		 * @returns 网格名称。
+		 */
+		function meshKindOfTier(tier) {
+			if (tier === TIER_DONE) return 'obsidian'
+			if (tier === TIER_RUNNING) return 'octahedron'
+			if (tier === TIER_DELAYED) return 'tetrahedron'
+			return 'icosahedron'
+		}
+
+		/**
+		 * 同一对任务的「依赖 + 项目」合并为一条边（依赖优先）。
+		 * @param links - 原始边数组。
+		 * @returns 去重后的边数组。
+		 */
+		function mergeGraphLinks(links) {
+			const byPair = new Map()
+			const merged = []
+			for (const link of links ?? []) {
+				const pairKey = [link.source, link.target].sort().join('|')
+				const existing = byPair.get(pairKey)
+				if (existing === undefined) {
+					const copy = { ...link, pairKey }
+					byPair.set(pairKey, copy)
+					merged.push(copy)
+					continue
+				}
+				if (link.type === 'dep' && existing.type !== 'dep') existing.type = 'dep'
+			}
+			return merged
+		}
+
+		/**
+		 * 从任务列表建立「会话 → 关联任务路径」索引，排除归档会话。
+		 * @param tasks - 当前任务列表。
+		 * @param archivedIds - 归档会话 id。
+		 * @returns `Map<sessionId, taskPath[]>`。
+		 */
+		function indexTasksBySession(tasks, archivedIds) {
+			const archived = new Set(archivedIds ?? [])
+			const map = new Map()
+			for (const task of tasks ?? []) {
+				for (const id of sessionIdsOf(task)) {
+					if (archived.has(id)) continue
+					const bucket = map.get(id)
+					if (bucket === undefined) map.set(id, [task.path])
+					else if (!bucket.includes(task.path)) bucket.push(task.path)
+				}
+			}
+			return map
+		}
+
+		/**
+		 * 会话当前展示状态：与左侧会话列表同源。
+		 * @param sessionId - 会话 id。
+		 * @param sessions - useSessions 快照。
+		 * @param sessionStatus - useSessionStatus 状态表。
+		 * @returns `{ status, running, runningSubagents, state }`。
+		 */
+		function sessionStatusView(sessionId, sessions, sessionStatus) {
+			const entry = sessionStatus === undefined || sessionStatus === null ? undefined : sessionStatus.get?.(sessionId)
+			const status = entry ?? undefined
+			const running = (status?.running ?? sessions?.byId?.[sessionId]?.running) === true
+			const runningSubagents = runningSubagentCount(sessions, sessionStatus, sessionId)
+			return { status, running, runningSubagents, state: sessionState(status, running, runningSubagents) }
+		}
+
+		/**
+		 * 会话状态对应的固定颜色。
+		 * @param state - `pending | running | done | failed | idle`。
+		 * @returns 十六进制颜色。
+		 */
+		function sessionColorOfState(state) {
+			if (state === 'pending') return SESSION_COLORS.pending
+			if (state === 'running') return SESSION_COLORS.running
+			if (state === 'done') return SESSION_COLORS.done
+			if (state === 'failed') return SESSION_COLORS.failed
+			return SESSION_COLORS.idle
+		}
+
+		/**
+		 * 任务绑定的会话 id 列表（`customProperties.dsh_sessions` 兼容数组或单字符串）。
+		 * @param task - 任务。
+		 * @returns 会话 id 数组。
+		 */
+		function sessionIdsOf(task) {
+			const raw = task?.customProperties?.dsh_sessions
+			return Array.isArray(raw) ? raw.map(String) : typeof raw === 'string' && raw !== '' ? [raw] : []
+		}
+
+		/**
+		 * 任务关联会话中“最新”的一个：优先 `updatedAt` 更大，其次在会话列表 `ids` 中更靠前，
+		 * 并列时取绑定列表里靠后的；归档会话不参与判定。
+		 * @param task - 任务。
+		 * @param sessions - useSessions 快照。
+		 * @param archivedIds - 归档会话 id。
+		 * @param eligible - 可选过滤：只有返回 true 的关联会话参与最新比较。
+		 * @returns 最新会话 id；没有关联会话时 undefined。
+		 */
+		function latestTaskSessionId(task, sessions, archivedIds, eligible) {
+			const archived = new Set(archivedIds ?? [])
+			const bound = sessionIdsOf(task).filter((id) => !archived.has(id) && (eligible === undefined || eligible(id)))
+			if (bound.length === 0) return undefined
+			const listed = Array.isArray(sessions?.ids) ? sessions.ids.map(String) : []
+			let best
+			let bestUpdated = -Infinity
+			let bestRecency = -Infinity
+			let bestIndex = -1
+			bound.forEach((id, index) => {
+				const summary = sessions?.byId?.[id]
+				const updated = Number.isFinite(summary?.updatedAt) ? summary.updatedAt : 0
+				const listIndex = listed.indexOf(id)
+				const recency = listIndex >= 0 ? listed.length - listIndex : -1
+				if (updated > bestUpdated
+					|| (updated === bestUpdated && recency > bestRecency)
+					|| (updated === bestUpdated && recency === bestRecency && index > bestIndex)) {
+					best = id
+					bestUpdated = updated
+					bestRecency = recency
+					bestIndex = index
+				}
+			})
+			return best
+		}
+
+		/**
+		 * 把会话状态映射为卡片/会话行光晕类型；空闲返回空串。
+		 * @param state - 会话状态。
+		 * @returns `running | done | pending | failed | ''`。
+		 */
+		function sessionGlowOfState(state) {
+			if (state === 'running' || state === 'done' || state === 'pending' || state === 'failed') return state
+			return ''
+		}
+
+		/**
+		 * 任务卡片的光晕状态：有状态会话优先于空闲会话，多个有状态会话之间取最新一个。
+		 * @param task - 任务。
+		 * @param sessions - useSessions 快照。
+		 * @param sessionStatus - useSessionStatus 状态表。
+		 * @param archivedIds - 归档会话 id。
+		 * @returns 光晕类型或空串。
+		 */
+		function taskSessionGlowState(task, sessions, sessionStatus, archivedIds) {
+			// 有状态（执行中/未读完成/待审核/未读失败）优先于空闲；多个有状态会话之间仍取最新。
+			const sessionId = latestTaskSessionId(
+				task,
+				sessions,
+				archivedIds,
+				(id) => sessionGlowOfState(sessionStatusView(id, sessions, sessionStatus).state) !== '',
+			)
+			if (sessionId === undefined) return ''
+			return sessionGlowOfState(sessionStatusView(sessionId, sessions, sessionStatus).state)
+		}
+
+		/**
+		 * 将二维圈层布局提升为三维星图布局：X/Y 保持圈层关系，Z 用确定性哈希和角度波形成深度。
+		 * 任务半径和会话卫星位置也在这里确定，供 Canvas 渲染。
+		 * @param graph - GraphView 的二维布局图数据。
+		 * @param tasksBySession - 会话 → 任务路径索引。
+		 * @param statuses - 任务状态定义。
+		 * @param width - 画布宽度。
+		 * @param height - 画布高度。
+		 * @returns `{ nodes, sessions, links, boundRadius }`。
+		 */
+		function buildScene3D(graph, tasksBySession, statuses, width, height) {
+			const centreX = width / 2
+			const centreY = height / 2
+			let maxExtent = 0
+			for (const node of graph.nodes) {
+				const target = graph.byPath.get(node.id)
+				if (target === undefined) continue
+				maxExtent = Math.max(maxExtent, Math.hypot(target.x - centreX, target.y - centreY))
+			}
+			const extent = Math.max(1, maxExtent)
+			const nodes = new Map()
+			for (const node of graph.nodes) {
+				const target = graph.byPath.get(node.id)
+				if (target === undefined) continue
+				const degree = graph.degree.get(node.id) ?? 0
+				const depth = graph.depths.get(node.id) ?? 0
+				const tier = statusTier(node.task, statuses)
+				const x = (target.x - centreX) / extent
+				const y = (target.y - centreY) / extent
+				const distance = Math.hypot(x, y)
+				const angle = Math.atan2(y, x)
+				const seed = hashFraction(`node|${node.id}`)
+				const z = ((hashFraction(`z|${node.id}`) - 0.5) * 1.05 + Math.sin(angle * 2 + tier * 1.1) * 0.22)
+					* (0.18 + 0.82 * distance)
+				// 进行中任务保持大尺寸（原任务节点 2 倍）；其它状态任务缩回 0.5 倍，会话节点不变。
+				const baseRadius = nodeRadius(degree, depth) * 0.0128
+				const radius = tier === TIER_RUNNING ? baseRadius : baseRadius * 0.5
+				nodes.set(node.id, {
+					path: node.id, task: node.task, x, y, z, radius, tier, degree, depth,
+					seed, mesh: meshKindOfTier(tier),
+				})
+			}
+
+			const sessions = new Map()
+			const totals = new Map()
+			for (const taskPaths of tasksBySession.values()) {
+				const signature = [...taskPaths].sort().join('|')
+				totals.set(signature, (totals.get(signature) ?? 0) + 1)
+			}
+			const seen = new Map()
+			for (const [sessionId, taskPaths] of tasksBySession) {
+				const anchorNodes = taskPaths.map((taskPath) => nodes.get(taskPath)).filter((node) => node !== undefined)
+				if (anchorNodes.length === 0) continue
+				const signature = [...taskPaths].sort().join('|')
+				const total = totals.get(signature) ?? 1
+				const index = seen.get(signature) ?? 0
+				seen.set(signature, index + 1)
+				const centerX = anchorNodes.reduce((sum, anchor) => sum + anchor.x, 0) / anchorNodes.length
+				const centerY = anchorNodes.reduce((sum, anchor) => sum + anchor.y, 0) / anchorNodes.length
+				const centerZ = anchorNodes.reduce((sum, anchor) => sum + anchor.z, 0) / anchorNodes.length
+				const centerLength = Math.hypot(centerX, centerY, centerZ)
+				let baseDirection
+				if (centerLength < 0.08) {
+					const angle = hashFraction(`sdir|${signature}`) * TAU
+					baseDirection = norm3(
+						Math.cos(angle),
+						(hashFraction(`sdiry|${signature}`) - 0.5) * 0.8,
+						Math.sin(angle),
+					)
+				} else {
+					baseDirection = { x: centerX / centerLength, y: centerY / centerLength, z: centerZ / centerLength }
+				}
+				let tangent = cross3(baseDirection, { x: 0, y: 1, z: 0 })
+				if (Math.hypot(tangent.x, tangent.y, tangent.z) < 0.01) {
+					tangent = cross3(baseDirection, { x: 1, y: 0, z: 0 })
+				}
+				tangent = norm3(tangent.x, tangent.y, tangent.z)
+				const spread = total > 1 ? (index - (total - 1) / 2) * 0.62 : 0
+				const cosSpread = Math.cos(spread)
+				const sinSpread = Math.sin(spread)
+				const direction = norm3(
+					baseDirection.x * cosSpread + tangent.x * sinSpread,
+					baseDirection.y * cosSpread + tangent.y * sinSpread,
+					baseDirection.z * cosSpread + tangent.z * sinSpread,
+				)
+				const offset = Math.max(...anchorNodes.map((anchor) => anchor.radius)) + 0.145
+					+ (hashFraction(`soff|${sessionId}`) - 0.5) * 0.03
+				sessions.set(`s:${sessionId}`, {
+					key: `s:${sessionId}`,
+					sessionId,
+					anchors: taskPaths.slice(),
+					radius: 0.03 + (total > 1 ? 0.003 : 0),
+					x: centerX + direction.x * offset,
+					y: centerY + direction.y * offset,
+					z: centerZ + direction.z * offset,
+					seed: hashFraction(`session|${sessionId}`),
+				})
+			}
+
+			let reach = 0
+			for (const node of nodes.values()) {
+				reach = Math.max(reach, Math.hypot(node.x, node.y, node.z) + node.radius)
+			}
+			for (const session of sessions.values()) {
+				reach = Math.max(reach, Math.hypot(session.x, session.y, session.z) + session.radius)
+			}
+			return {
+				nodes,
+				sessions,
+				links: mergeGraphLinks(graph.links),
+				boundRadius: Math.max(1, reach + 0.12),
+			}
+		}
+
+		/**
+		 * 透视相机：根据轨道角度和目标构造投影函数。
+		 * @param width - 画布宽度。
+		 * @param height - 画布高度。
+		 * @param camera - `{ yaw, pitch, zoom, target }`。
+		 * @param baseDistance - 基础相机距离。
+		 * @returns 投影器与相机基向量。
+		 */
+		function createProjector3D(width, height, camera, baseDistance) {
+			const distance = baseDistance * camera.zoom
+			const cosPitch = Math.cos(camera.pitch)
+			const sinPitch = Math.sin(camera.pitch)
+			const direction = {
+				x: Math.sin(camera.yaw) * cosPitch,
+				y: sinPitch,
+				z: Math.cos(camera.yaw) * cosPitch,
+			}
+			const target = camera.target
+			const cameraPos = {
+				x: target.x + direction.x * distance,
+				y: target.y + direction.y * distance,
+				z: target.z + direction.z * distance,
+			}
+			const forward = { x: -direction.x, y: -direction.y, z: -direction.z }
+			const rawRight = cross3(forward, { x: 0, y: 1, z: 0 })
+			const right = Math.hypot(rawRight.x, rawRight.y, rawRight.z) < 1e-5
+				? { x: 1, y: 0, z: 0 }
+				: norm3(rawRight.x, rawRight.y, rawRight.z)
+			const up = cross3(right, forward)
+			const focal = (height / 2) / Math.tan((GRAPH_FOV_Y * Math.PI / 180) / 2)
+			const project = (point) => {
+				const rx = point.x - cameraPos.x
+				const ry = point.y - cameraPos.y
+				const rz = point.z - cameraPos.z
+				const xc = rx * right.x + ry * right.y + rz * right.z
+				const yc = rx * up.x + ry * up.y + rz * up.z
+				const zc = rx * forward.x + ry * forward.y + rz * forward.z
+				if (zc <= 0.05) return undefined
+				return {
+					x: width / 2 + (xc / zc) * focal,
+					y: height / 2 - (yc / zc) * focal,
+					z: zc,
+					scale: focal / zc,
+				}
+			}
+			return { project, cameraPos, right, up, forward, focal, distance, baseDistance, target }
+		}
+
+		/**
+		 * 根据画布比例和场景包围球计算能完整容纳三维图的相机距离。
+		 * @param scene - `buildScene3D` 的场景。
+		 * @param width - 画布宽度。
+		 * @param height - 画布高度。
+		 * @returns 相机基础距离。
+		 */
+		function baseDistanceForScene(scene, width, height) {
+			const radius = Math.max(0.2, scene?.boundRadius ?? 1)
+			const aspect = width / Math.max(1, height)
+			const halfY = ((GRAPH_FOV_Y * Math.PI) / 180) / 2
+			const halfX = Math.atan(Math.tan(halfY) * aspect)
+			const half = Math.max(0.12, Math.min(halfY, halfX) * 0.82)
+			return Math.max(radius * 1.18, radius / Math.sin(half))
+		}
+
+		/**
+		 * 平滑推进相机基础距离，避免会话/任务显隐时整个画面瞬间缩放。
+		 * @param current - 当前距离；首帧可为 null/undefined。
+		 * @param target - 目标距离。
+		 * @param dt - 帧间隔秒数。
+		 * @param reduced - 是否关闭动画。
+		 * @returns 插值后的距离。
+		 */
+		function stepBaseDistance(current, target, dt, reduced) {
+			if (reduced || !Number.isFinite(current)) return target
+			const alpha = 1 - Math.exp(-Math.max(0, dt) / 0.22)
+			return current + (target - current) * alpha
+		}
+
+		/**
+		 * 创建默认相机。
+		 * @returns `{ yaw, pitch, zoom, target }`。
+		 */
+		function createDefaultCamera() {
+			return {
+				yaw: DEFAULT_CAMERA_YAW,
+				pitch: DEFAULT_CAMERA_PITCH,
+				zoom: 1,
+				target: { x: 0, y: 0, z: 0 },
+			}
+		}
+
+		/**
+		 * 复制相机状态，避免焦点/复原快照被后续拖拽或缩放覆盖。
+		 * @param camera - `{ yaw, pitch, zoom, target }`。
+		 * @returns 独立副本。
+		 */
+		function copyCameraState(camera) {
+			return {
+				yaw: camera.yaw,
+				pitch: camera.pitch,
+				zoom: camera.zoom,
+				target: { x: camera.target.x, y: camera.target.y, z: camera.target.z },
+			}
+		}
+
+		/**
+		 * 将相机状态逐字段写回目标对象（保留目标对象引用，便于补间继续使用）。
+		 * @param destination - 被写入的相机。
+		 * @param source - 来源相机。
+		 */
+		function assignCameraState(destination, source) {
+			destination.yaw = source.yaw
+			destination.pitch = source.pitch
+			destination.zoom = source.zoom
+			destination.target.x = source.target.x
+			destination.target.y = source.target.y
+			destination.target.z = source.target.z
+		}
+
+		const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value))
+
+		/** 深空星点：屏幕空间星点，随相机角度产生视差并呼吸闪烁。 */
+		const STAR_FIELD = (() => {
+			let state = 0x9e3779b9
+			const next = () => {
+				state ^= state << 13
+				state ^= state >>> 17
+				state ^= state << 5
+				return (state >>> 0) / 4294967296
+			}
+			return Array.from({ length: 250 }, (unused, index) => {
+				const u = next()
+				const v = next()
+				const sizeRoll = next()
+				const alphaRoll = next()
+				const phase = next()
+				const twinkleRoll = next()
+				const kindRoll = index % 13
+				return {
+					u,
+					v,
+					size: sizeRoll > 0.95 ? 1.9 : sizeRoll > 0.72 ? 1.25 : sizeRoll > 0.36 ? 0.85 : 0.6,
+					alpha: 0.16 + alphaRoll * 0.62,
+					phase,
+					twinkle: 0.55 + twinkleRoll * 0.9,
+					color: kindRoll === 0 ? '255, 227, 190' : kindRoll === 1 || kindRoll === 2 ? '169, 200, 255' : '219, 231, 255',
+				}
+			})
+		})()
+
+		/* ------------------------------------------------------------------ */
+		/* 三维关系图 Canvas 渲染                                              */
+		/* ------------------------------------------------------------------ */
+
+		/**
+		 * 运行中的会话呼吸与字体/标签尺寸等公共属性直接沿用的绘图逻辑。
+		 * 在这些辅助函数里时间 `time` 使用秒。
+		 */
+		function drawStarField(ctx, width, height, camera, time, reduced) {
+			const shiftX = camera.yaw * 72
+			const shiftY = -camera.pitch * 58
+			for (const star of STAR_FIELD) {
+				let x = (star.u * width + shiftX) % width
+				let y = (star.v * height + shiftY) % height
+				if (x < 0) x += width
+				if (y < 0) y += height
+				const twinkle = reduced ? 1 : 0.8 + 0.2 * Math.sin(time * star.twinkle + star.phase * TAU)
+				ctx.fillStyle = `rgba(${star.color}, ${(star.alpha * twinkle).toFixed(3)})`
+				ctx.beginPath()
+				ctx.arc(x, y, star.size, 0, TAU)
+				ctx.fill()
+			}
+		}
+
+		function traceOrbitRing(ctx, projector, radius, rotation, time, reduced, dash, speed) {
+			ctx.beginPath()
+			const steps = 128
+			let started = false
+			for (let index = 0; index <= steps; index += 1) {
+				const angle = (index / steps) * TAU + (reduced ? 0 : time * speed)
+				const local = { x: Math.cos(angle) * radius, y: 0, z: Math.sin(angle) * radius }
+				const world = rotate3(local, rotation)
+				const screen = projector.project(world)
+				if (screen === undefined) {
+					started = false
+					continue
+				}
+				if (!started) {
+					ctx.moveTo(screen.x, screen.y)
+					started = true
+				} else {
+					ctx.lineTo(screen.x, screen.y)
+				}
+			}
+			ctx.setLineDash(dash ?? [])
+		}
+
+		function drawOrbits(ctx, width, height, projector, time, reduced) {
+			const rings = [
+				{ radius: 1.34, tiltX: 1.16, tiltZ: 0.22, alpha: 0.12, width: 1, speed: 0.012 },
+				{ radius: 1.78, tiltX: 1.1, tiltZ: 0.3, alpha: 0.18, width: 1, dash: [2, 9], speed: 0.02 },
+				{ radius: 2.22, tiltX: 1.2, tiltZ: 0.16, alpha: 0.075, width: 1, speed: -0.006 },
+			]
+			for (const ring of rings) {
+				const rotation = makeRotation(ring.tiltX, 0, ring.tiltZ)
+				ctx.save()
+				if (ring.dash === undefined) {
+					ctx.strokeStyle = `rgba(158, 184, 232, ${ring.alpha * 0.35})`
+					ctx.lineWidth = 24
+					traceOrbitRing(ctx, projector, ring.radius, rotation, time, reduced, undefined, ring.speed)
+					ctx.stroke()
+				}
+				ctx.strokeStyle = `rgba(158, 184, 232, ${ring.alpha})`
+				ctx.lineWidth = ring.dash === undefined ? ring.width : 1
+				traceOrbitRing(ctx, projector, ring.radius, rotation, time, reduced, ring.dash, ring.speed)
+				ctx.stroke()
+				ctx.restore()
+			}
+		}
+
+		/**
+		 * 截短并投影一条三维二次贝塞尔曲线。
+		 * @param from - 起点世界坐标。
+		 * @param to - 终点世界坐标。
+		 * @param projector - 投影器。
+		 * @param radiusFrom - 起点截短半径（世界坐标）。
+		 * @param radiusTo - 终点截短半径（世界坐标）。
+		 * @param bendScale - 曲线弯曲比例。
+		 * @param key - 用于确定性弯曲方向。
+		 * @returns `{ points }`（屏幕点数组），不可见时 undefined。
+		 */
+		function sampleEdgeCurve3D(from, to, projector, radiusFrom, radiusTo, bendScale, key) {
+			const dx = to.x - from.x
+			const dy = to.y - from.y
+			const dz = to.z - from.z
+			const chord = Math.hypot(dx, dy, dz)
+			if (chord < 1e-4) return undefined
+			const chordVector = { x: dx, y: dy, z: dz }
+			let perpendicular = cross3(chordVector, { x: 0, y: 1, z: 0 })
+			let length = Math.hypot(perpendicular.x, perpendicular.y, perpendicular.z)
+			if (length < 1e-4) {
+				perpendicular = cross3(chordVector, { x: 0, y: 0, z: 1 })
+				length = Math.hypot(perpendicular.x, perpendicular.y, perpendicular.z)
+			}
+			if (length < 1e-4) return undefined
+			perpendicular = { x: perpendicular.x / length, y: perpendicular.y / length, z: perpendicular.z / length }
+			const sign = hashFraction(`bend|${key}`) > 0.5 ? 1 : -1
+			const amplitude = chord * (bendScale + hashFraction(`amp|${key}`) * 0.035)
+			const control = {
+				x: (from.x + to.x) / 2 + perpendicular.x * amplitude * sign,
+				y: (from.y + to.y) / 2 + perpendicular.y * amplitude * sign,
+				z: (from.z + to.z) / 2 + perpendicular.z * amplitude * sign,
+			}
+			const startTrim = Math.min(0.3, Math.max(0, radiusFrom) / chord)
+			const endTrim = Math.min(0.3, Math.max(0, radiusTo) / chord)
+			const tStart = startTrim
+			const tEnd = 1 - endTrim
+			if (tEnd - tStart < 0.05) return undefined
+			const points = []
+			const steps = 20
+			for (let index = 0; index <= steps; index += 1) {
+				const t = tStart + ((tEnd - tStart) * index) / steps
+				const inverse = 1 - t
+				const point = {
+					x: inverse * inverse * from.x + 2 * inverse * t * control.x + t * t * to.x,
+					y: inverse * inverse * from.y + 2 * inverse * t * control.y + t * t * to.y,
+					z: inverse * inverse * from.z + 2 * inverse * t * control.z + t * t * to.z,
+				}
+				const screen = projector.project(point)
+				if (screen === undefined) return undefined
+				points.push(screen)
+			}
+			return { points }
+		}
+
+		/**
+		 * 在 Canvas 上画一条带虚线、光晕、流动光点和箭头的三维关系边。
+		 * @param ctx - Canvas 2D 上下文。
+		 * @param job - 边绘制任务。
+		 * @param time - 动画秒数。
+		 */
+		function drawEdgeJob(ctx, job, time) {
+			const points = job.points
+			if (points.length < 2 || job.opacity <= 0.002) return
+			const rgb = colorRgb(job.color)
+			const stroke = rgbaCss(rgb, job.opacity)
+			const trace = () => {
+				ctx.beginPath()
+				ctx.moveTo(points[0].x, points[0].y)
+				for (let index = 1; index < points.length; index += 1) ctx.lineTo(points[index].x, points[index].y)
+			}
+			ctx.save()
+			ctx.lineCap = 'round'
+			ctx.lineJoin = 'round'
+			ctx.strokeStyle = stroke
+			ctx.lineWidth = job.width
+			if (job.active || job.flowing) {
+				ctx.shadowColor = rgbaCss(rgb, 0.66 * job.opacity)
+				ctx.shadowBlur = job.active ? 7 : 5
+			}
+			if (job.dash !== undefined) {
+				ctx.setLineDash(job.dash)
+				ctx.lineDashOffset = job.dashOffset ?? 0
+			}
+			trace()
+			ctx.stroke()
+			ctx.restore()
+			if (job.beam === true && job.opacity > 0.02) {
+				ctx.save()
+				ctx.lineCap = 'round'
+				ctx.strokeStyle = rgbaCss(mixRgb(rgb, [255, 255, 255], 0.32), 0.95 * job.opacity)
+				ctx.lineWidth = 2.3
+				ctx.setLineDash([1.8, 12])
+				ctx.lineDashOffset = -((time * 15) % 14.5)
+				ctx.shadowColor = stroke
+				ctx.shadowBlur = 8
+				trace()
+				ctx.stroke()
+				ctx.restore()
+			}
+			if (job.arrow) {
+				const tip = points[points.length - 1]
+				const prev = points[points.length - 2]
+				const dx = tip.x - prev.x
+				const dy = tip.y - prev.y
+				const length = Math.hypot(dx, dy)
+				if (length > 0.001) {
+					const ux = dx / length
+					const uy = dy / length
+					const baseX = tip.x - ux * 7.4
+					const baseY = tip.y - uy * 7.4
+					const halfWidth = 3.2
+					ctx.save()
+					ctx.fillStyle = stroke
+					ctx.beginPath()
+					ctx.moveTo(tip.x, tip.y)
+					ctx.lineTo(baseX - uy * halfWidth, baseY + ux * halfWidth)
+					ctx.lineTo(baseX + uy * halfWidth, baseY - ux * halfWidth)
+					ctx.closePath()
+					ctx.fill()
+					ctx.restore()
+				}
+			}
+		}
+
+		/**
+		 * 绘制三维星图的一帧：星点、轨道环、三维边、晶体节点和屏幕空间标签。
+		 * @param ctx - Canvas 2D 上下文。
+		 * @param width - 画布 CSS 宽度。
+		 * @param height - 画布 CSS 高度。
+		 * @param frame - 场景、相机、焦点和动画状态。
+		 * @returns `{ hits, busyTop, busyBottom }`。
+		 */
+		function drawGraphScene(ctx, width, height, frame) {
+			const {
+				scene, visual, projector, camera, time, reduced, focus, focusTarget,
+				hovered, selectedPath, statuses, sessions, sessionStatus, pulsingTasks, parentOf,
+			} = frame
+			const hits = new Map()
+			const animate = !reduced && visual.nodes.size + visual.sessions.size <= 250
+			ctx.clearRect(0, 0, width, height)
+			drawStarField(ctx, width, height, camera, time, reduced)
+			drawOrbits(ctx, width, height, projector, time, reduced)
+
+			const taskEntries = []
+			for (const entry of visual.nodes.values()) {
+				if (entry.opacity <= 0.003) continue
+				const seed = entry.seed ?? 0
+				const bobX = animate ? Math.cos(time * 0.5 + seed * TAU) * 0.008 : 0
+				const bobY = animate ? Math.sin(time * 0.72 + seed * TAU) * 0.012 : 0
+				const position = { x: entry.x + bobX, y: entry.y + bobY, z: entry.z }
+				const screen = projector.project(position)
+				if (screen === undefined) continue
+				const screenR = entry.radius * screen.scale
+				taskEntries.push({ key: `t:${entry.path}`, kind: 'task', entry, position, screen, screenR })
+			}
+			const taskByPath = new Map(taskEntries.map((item) => [item.entry.path, item]))
+
+			const sessionEntries = []
+			for (const entry of visual.sessions.values()) {
+				if (entry.opacity <= 0.003) continue
+				const seed = entry.seed ?? 0
+				const bobX = animate ? Math.cos(time * 0.45 + seed * TAU) * 0.006 : 0
+				const bobY = animate ? Math.sin(time * 0.68 + seed * TAU) * 0.009 : 0
+				const position = { x: entry.x + bobX, y: entry.y + bobY, z: entry.z }
+				const screen = projector.project(position)
+				if (screen === undefined) continue
+				const screenR = entry.radius * screen.scale
+				const view = sessionStatusView(entry.sessionId, sessions, sessionStatus)
+				const related = focus === null
+					|| focus.sessions.has(entry.sessionId)
+					|| entry.anchors.some((taskPath) => focus.tasks.has(taskPath))
+				const dimmed = focus !== null && !related
+				sessionEntries.push({
+					key: entry.key,
+					kind: 'session',
+					entry,
+					position,
+					screen,
+					screenR,
+					view,
+					color: sessionColorOfState(view.state),
+					related,
+					dimmed,
+					hovered: hovered === entry.key,
+					seed,
+				})
+			}
+			const edgeJobs = []
+			const focusedTask = focusTarget !== '' && !focusTarget.startsWith('s:') ? focusTarget : ''
+			for (const link of scene.links) {
+				const source = taskByPath.get(link.source)
+				const target = taskByPath.get(link.target)
+				if (source === undefined || target === undefined) continue
+				const related = focus !== null && (focus.tasks.has(link.source) || focus.tasks.has(link.target))
+				const dimmed = focus !== null && !related
+				const flowing = link.type === 'project'
+					&& pulsingTasks.has(link.source) && pulsingTasks.has(link.target)
+					&& (parentOf.get(link.source) === link.target || parentOf.get(link.target) === link.source)
+				const focusedEndpoint = focusedTask === ''
+					? undefined
+					: link.source === focusedTask ? target : link.target === focusedTask ? source : undefined
+				let color = flowing ? '#7dd3fc' : link.type === 'dep' ? '#e7b45c' : '#7f9fd6'
+				if (!flowing && related && focus !== null) {
+					color = focusedEndpoint !== undefined
+						? taskNodeColor(focusedEndpoint.entry.task, statuses)
+						: link.type === 'dep' ? '#f2bb60' : '#8ab7ff'
+				}
+				const active = focus !== null && related
+				const curve = sampleEdgeCurve3D(
+					source.position, target.position, projector,
+					source.entry.radius * 1.05,
+					target.entry.radius * 1.05 + (link.type === 'dep' ? 0.012 : 0),
+					link.type === 'dep' ? 0.075 : 0.1,
+					`${link.type}|${link.source}|${link.target}`,
+				)
+				if (curve === undefined) continue
+				const dash = flowing ? { dash: [5, 5], dashOffset: -((time * 34) % 10) }
+					: link.type === 'project' && !active ? { dash: [3, 6], dashOffset: 0 }
+						: undefined
+				edgeJobs.push({
+					points: curve.points,
+					color,
+					opacity: (dimmed ? 0.04 : active ? 1 : link.type === 'dep' ? 0.72 : 0.52)
+						* Math.min(source.entry.opacity, target.entry.opacity),
+					width: flowing ? 1.7 : active ? 1.6 : link.type === 'dep' ? 1.2 : 1.05,
+					dash: dash?.dash,
+					dashOffset: dash?.dashOffset,
+					active,
+					dimmed,
+					flowing,
+					beam: active && !flowing,
+					arrow: link.type === 'dep',
+				})
+			}
+			for (const item of sessionEntries) {
+				const entry = item.entry
+				const running = item.view.state === 'running'
+				for (const anchorPath of entry.anchors) {
+					const anchor = taskByPath.get(anchorPath)
+					if (anchor === undefined) continue
+					const curve = sampleEdgeCurve3D(
+						item.position, anchor.position, projector,
+						entry.radius * 1.05,
+						anchor.entry.radius * 1.05,
+						0.035,
+						`session|${entry.sessionId}|${anchorPath}`,
+					)
+					if (curve === undefined) continue
+					const active = focus !== null && item.related
+					const dash = running ? { dash: [3, 5], dashOffset: -((time * 24) % 8) }
+						: active ? undefined : { dash: [2, 3], dashOffset: 0 }
+					edgeJobs.push({
+						points: curve.points,
+						color: item.color,
+						opacity: (item.dimmed ? 0.04 : 0.8) * Math.min(entry.opacity, anchor.entry.opacity),
+						width: active ? 1.4 : running ? 1.15 : 0.95,
+						dash: dash?.dash,
+						dashOffset: dash?.dashOffset,
+						active,
+						dimmed: item.dimmed,
+						flowing: running,
+						beam: active && !running,
+						arrow: false,
+					})
+				}
+			}
+			edgeJobs.sort((a, b) => (a.active ? 2 : a.dimmed ? 0 : 1) - (b.active ? 2 : b.dimmed ? 0 : 1))
+			for (const job of edgeJobs) drawEdgeJob(ctx, job, time)
+
+			const drawGemNode = (item, options) => {
+				const entry = item.entry
+				const alpha = Math.max(0, entry.opacity) * (options.dimmed ? 0.16 : 1)
+				if (alpha <= 0.004 || item.screenR <= 0.05) return
+				const baseSource = colorRgb(options.colorHex)
+				const base = options.dimmed ? mixRgb(baseSource, [122, 134, 157], 0.55) : baseSource
+				const cx = item.screen.x
+				const cy = item.screen.y
+				const present = options.hovered || options.selected
+				const small = options.small === true
+				// 只有会话卫星按状态额外泛光；任务节点保持基础柔光。
+				// 执行中：蓝色光晕呼吸渐入渐出；未读完成/待处理/失败：对应状态色常亮光晕。
+				let sessionGlow = 0
+				let haloRadiusFactor = present ? 3.15 : 2.75
+				if (small) {
+					if (options.sessionState === 'running') {
+						const breath = reduced ? 0.62 : 0.5 + 0.5 * Math.sin(time * 2.7 + (options.seed ?? 0) * TAU)
+						sessionGlow = 0.24 + 0.68 * breath
+						haloRadiusFactor = 4 + 0.55 * breath
+					} else if (options.sessionState === 'done' || options.sessionState === 'pending' || options.sessionState === 'failed') {
+						sessionGlow = 0.75
+						haloRadiusFactor = 4.35
+					}
+				}
+				let haloStrength
+				if (options.dimmed) {
+					haloStrength = 0.04
+				} else if (small && sessionGlow > 0) {
+					haloStrength = present ? Math.max(0.92, sessionGlow) : sessionGlow
+				} else if (present) {
+					haloStrength = 0.46
+				} else if (options.related && focus !== null) {
+					haloStrength = 0.28
+				} else if (options.pulsing) {
+					haloStrength = 0.3
+				} else {
+					haloStrength = 0.18
+				}
+				const haloRadius = Math.max(7, item.screenR * haloRadiusFactor)
+				ctx.save()
+				ctx.globalCompositeOperation = 'lighter'
+				const glow = ctx.createRadialGradient(cx, cy, item.screenR * 0.25, cx, cy, haloRadius)
+				glow.addColorStop(0, rgbaCss(base, haloStrength))
+				glow.addColorStop(0.42, rgbaCss(base, haloStrength * 0.36))
+				glow.addColorStop(1, rgbaCss(base, 0))
+				ctx.fillStyle = glow
+				ctx.beginPath()
+				ctx.arc(cx, cy, haloRadius, 0, TAU)
+				ctx.fill()
+				ctx.restore()
+
+				const seed = options.seed ?? 0
+				const isObsidian = options.meshKind === 'obsidian'
+				const spin = animate
+					? (options.meshKind === 'octahedron' && options.small === true
+						? 0.22 + seed * 0.25
+						: isObsidian ? 0.26 + (seed % 0.3) * 0.32 : 0.32 + (seed % 0.3) * 0.4)
+					: 0
+				const ax = (seed - 0.5) * 1.1 + time * spin * 0.7
+				const ay = seed * TAU + time * spin
+				const az = (seed - 0.5) * 1.3 + time * spin * 0.35
+				const rotation = makeRotation(ax, ay, az)
+				const mesh = meshOf(options.meshKind)
+				const worldVertices = mesh.vertices.map((vertex) => {
+					const rotated = rotate3(vertex, rotation)
+					return {
+						x: item.position.x + rotated.x * options.radius,
+						y: item.position.y + rotated.y * options.radius,
+						z: item.position.z + rotated.z * options.radius,
+					}
+				})
+				const projected = worldVertices.map((point) => projector.project(point))
+				const faces = []
+				for (const face of mesh.faces) {
+					const pa = projected[face.a]
+					const pb = projected[face.b]
+					const pc = projected[face.c]
+					if (pa === undefined || pb === undefined || pc === undefined) continue
+					const normal = rotate3(face.normal, rotation)
+					const a = worldVertices[face.a]
+					const b = worldVertices[face.b]
+					const c = worldVertices[face.c]
+					const centerX = (a.x + b.x + c.x) / 3
+					const centerY = (a.y + b.y + c.y) / 3
+					const centerZ = (a.z + b.z + c.z) / 3
+					let toCamX = projector.cameraPos.x - centerX
+					let toCamY = projector.cameraPos.y - centerY
+					let toCamZ = projector.cameraPos.z - centerZ
+					const toCamLength = Math.hypot(toCamX, toCamY, toCamZ) || 1
+					toCamX /= toCamLength
+					toCamY /= toCamLength
+					toCamZ /= toCamLength
+					const facing = normal.x * toCamX + normal.y * toCamY + normal.z * toCamZ
+					if (facing <= 0.015) continue
+					const lambert = Math.max(0, normal.x * LIGHT_3D.x + normal.y * LIGHT_3D.y + normal.z * LIGHT_3D.z)
+					const rim = (1 - Math.min(1, facing)) ** 2
+					faces.push({
+						pa, pb, pc,
+						depth: (pa.z + pb.z + pc.z) / 3,
+						lambert,
+						rim,
+						lum: 0.54 + 0.68 * lambert + 0.16 * rim,
+					})
+				}
+				faces.sort((a, b) => b.depth - a.depth)
+				ctx.save()
+				ctx.globalAlpha = alpha
+				ctx.lineJoin = 'round'
+				for (const face of faces) {
+					const shaded = shadeRgb(base, face.lum)
+					ctx.beginPath()
+					ctx.moveTo(face.pa.x, face.pa.y)
+					ctx.lineTo(face.pb.x, face.pb.y)
+					ctx.lineTo(face.pc.x, face.pc.y)
+					ctx.closePath()
+					const fill = rgbaCss(shaded, 1)
+					ctx.fillStyle = fill
+					ctx.fill()
+					// 黑曜石同色细描边封住切面缝隙，但不画白色棱线，保留整块暗紫晶石的观感。
+					ctx.strokeStyle = isObsidian ? fill : `rgba(255,255,255,${(0.07 + face.lambert * 0.2).toFixed(3)})`
+					ctx.lineWidth = isObsidian ? 0.75 : 0.65
+					ctx.stroke()
+				}
+				if (item.screenR > 4) {
+					const hx = cx - item.screenR * 0.3
+					const hy = cy - item.screenR * 0.34
+					const hr = item.screenR * 0.62
+					const spec = ctx.createRadialGradient(hx, hy, 0, hx, hy, hr)
+					spec.addColorStop(0, 'rgba(255,255,255,0.42)')
+					spec.addColorStop(0.45, 'rgba(255,255,255,0.12)')
+					spec.addColorStop(1, 'rgba(255,255,255,0)')
+					ctx.fillStyle = spec
+					ctx.beginPath()
+					ctx.arc(hx, hy, hr, 0, TAU)
+					ctx.fill()
+				}
+				ctx.restore()
+
+				ctx.save()
+				ctx.lineCap = 'round'
+				if (options.selected) {
+					ctx.strokeStyle = rgbaCss([185, 213, 255], 0.86 * alpha)
+					ctx.lineWidth = 1.3
+					ctx.setLineDash([2, 5])
+					ctx.lineDashOffset = -((time * 10) % 7)
+					ctx.beginPath()
+					ctx.arc(cx, cy, item.screenR * 1.55, 0, TAU)
+					ctx.stroke()
+				}
+				if (options.pulsing) {
+					const breath = reduced ? 0.6 : 0.5 + 0.5 * Math.sin(time * 2.8 + seed * TAU)
+					ctx.strokeStyle = rgbaCss([125, 211, 252], (0.35 + breath * 0.45) * alpha)
+					ctx.lineWidth = 1.2
+					ctx.beginPath()
+					ctx.arc(cx, cy, item.screenR * (1.34 + breath * 0.24), 0, TAU)
+					ctx.stroke()
+				} else if (options.hovered && !options.selected) {
+					ctx.strokeStyle = rgbaCss([220, 235, 255], 0.55 * alpha)
+					ctx.lineWidth = 1
+					ctx.beginPath()
+					ctx.arc(cx, cy, item.screenR * 1.38, 0, TAU)
+					ctx.stroke()
+				}
+				ctx.restore()
+
+				hits.set(item.key, {
+					x: cx,
+					y: cy,
+					r: Math.max(10, item.screenR * 1.35),
+					opacity: entry.opacity,
+				})
+			}
+
+			const renderItems = [
+				...taskEntries.map((item) => ({ item, kind: 'task' })),
+				...sessionEntries.map((item) => ({ item, kind: 'session' })),
+			].sort((a, b) => b.item.screen.z - a.item.screen.z)
+			for (const { item, kind } of renderItems) {
+				if (kind === 'task') {
+					const entry = item.entry
+					const related = focus === null || focus.tasks.has(entry.path)
+					const dimmed = focus !== null && !related
+					drawGemNode(item, {
+						colorHex: taskNodeColor(entry.task, statuses),
+						meshKind: entry.mesh,
+						radius: entry.radius,
+						seed: entry.seed,
+						hovered: hovered === entry.path,
+						selected: selectedPath === entry.path,
+						pulsing: pulsingTasks.has(entry.path),
+						related,
+						dimmed,
+					})
+				} else {
+					drawGemNode(item, {
+						colorHex: item.color,
+						meshKind: 'octahedron',
+						radius: item.entry.radius,
+						seed: item.seed,
+						hovered: item.hovered,
+						selected: false,
+						pulsing: item.view.state === 'running',
+						related: item.related,
+						dimmed: item.dimmed,
+						small: true,
+						sessionState: item.view.state,
+					})
+				}
+			}
+
+			const labelEntries = taskEntries
+				.filter((item) => item.entry.opacity > 0.12)
+				.map((item) => ({
+					task: item.entry.task,
+					x: item.screen.x,
+					y: item.screen.y,
+					radius: Math.max(4, item.screenR),
+					opacity: item.entry.opacity,
+				}))
+			const planned = planLabels(
+				labelEntries,
+				1.2,
+				(path) => (path === hovered ? 0 : path === selectedPath ? 1 : pulsingTasks.has(path) ? 2 : 3),
+				{ x1: 6, y1: 6, x2: width - 6, y2: height - 6 },
+				true,
+			)
+			ctx.save()
+			ctx.font = `500 ${LABEL_FONT_SIZE}px ${LABEL_FONT_FAMILY}`
+			ctx.textBaseline = 'alphabetic'
+			ctx.lineJoin = 'round'
+			for (const [path, label] of planned.labels) {
+				const item = taskByPath.get(path)
+				if (item === undefined) continue
+				const entry = item.entry
+				let alpha = entry.opacity
+				if (focus !== null && !focus.tasks.has(path)) alpha *= 0.12
+				else if (path === hovered || path === selectedPath || focus !== null) alpha *= 1
+				else if (planned.soft.has(path)) alpha *= 0.56
+				else alpha *= 0.9
+				if (alpha <= 0.015) continue
+				ctx.textAlign = label.anchor === 'middle' ? 'center' : label.anchor === 'end' ? 'right' : 'left'
+				ctx.lineWidth = 4
+				ctx.strokeStyle = rgbaCss([4, 8, 18], 0.94 * alpha)
+				for (let index = 0; index < label.lines.length; index += 1) {
+					ctx.strokeText(label.lines[index], label.x, label.y + index * LABEL_LINE_HEIGHT)
+				}
+				ctx.fillStyle = rgbaCss([232, 238, 252], alpha)
+				for (let index = 0; index < label.lines.length; index += 1) {
+					ctx.fillText(label.lines[index], label.x, label.y + index * LABEL_LINE_HEIGHT)
+				}
+			}
+			ctx.restore()
+
+			const legendHeight = 198
+			const legendWidth = 315
+			const busy = (atTop) => {
+				const y1 = atTop ? 12 : height - legendHeight - 10
+				const y2 = atTop ? legendHeight + 10 : height - 10
+				return [...taskEntries, ...sessionEntries].some((item) => {
+					const radius = item.screenR * 1.6 + 6
+					return item.screen.x + radius > 12 && item.screen.x - radius < legendWidth
+						&& item.screen.y + radius > y1 && item.screen.y - radius < y2
+				})
+			}
+			return { hits, busyTop: busy(true), busyBottom: busy(false) }
+		}
+
+		/* ------------------------------------------------------------------ */
+		/* 三维场景组件：Canvas、相机控制与可聚焦节点命中层                    */
+		/* ------------------------------------------------------------------ */
+
+		/**
+		 * 把新的场景目标写入视觉补间表：新节点从透明淡入；会话节点从关联任务中心
+		 * 淡入并向外展开，隐藏时缩回任务中心并淡出，移除后删除。
+		 * @param visual - `{ scene, nodes, sessions }`。
+		 * @param scene - `buildScene3D` 的场景。
+		 */
+		function syncVisualScene(visual, scene) {
+			const anchorCenter = (anchors) => {
+				const points = anchors
+					.map((path) => scene.nodes.get(path))
+					.filter((node) => node !== undefined)
+				if (points.length === 0) return undefined
+				return {
+					x: points.reduce((sum, node) => sum + node.x, 0) / points.length,
+					y: points.reduce((sum, node) => sum + node.y, 0) / points.length,
+					z: points.reduce((sum, node) => sum + node.z, 0) / points.length,
+				}
+			}
+			const seenTasks = new Set()
+			for (const node of scene.nodes.values()) {
+				seenTasks.add(node.path)
+				const existing = visual.nodes.get(node.path)
+				if (existing === undefined) {
+					visual.nodes.set(node.path, {
+						path: node.path,
+						task: node.task,
+						mesh: node.mesh,
+						seed: node.seed,
+						radius: node.radius,
+						x: node.x,
+						y: node.y,
+						z: node.z,
+						targetX: node.x,
+						targetY: node.y,
+						targetZ: node.z,
+						targetRadius: node.radius,
+						opacity: 0,
+						targetOpacity: 1,
+						leaving: false,
+					})
+				} else {
+					existing.task = node.task
+					existing.mesh = node.mesh
+					existing.seed = node.seed
+					existing.targetRadius = node.radius
+					existing.targetX = node.x
+					existing.targetY = node.y
+					existing.targetZ = node.z
+					existing.targetOpacity = 1
+					existing.leaving = false
+				}
+			}
+			for (const [path, existing] of visual.nodes) {
+				if (seenTasks.has(path)) continue
+				existing.leaving = true
+				existing.targetOpacity = 0
+			}
+
+			const seenSessions = new Set()
+			for (const session of scene.sessions.values()) {
+				seenSessions.add(session.key)
+				const existing = visual.sessions.get(session.key)
+				if (existing === undefined) {
+					const origin = anchorCenter(session.anchors)
+					visual.sessions.set(session.key, {
+						key: session.key,
+						sessionId: session.sessionId,
+						anchors: session.anchors.slice(),
+						seed: session.seed,
+						radius: Math.max(0.005, session.radius * 0.3),
+						x: origin?.x ?? session.x,
+						y: origin?.y ?? session.y,
+						z: origin?.z ?? session.z,
+						targetX: session.x,
+						targetY: session.y,
+						targetZ: session.z,
+						targetRadius: session.radius,
+						opacity: 0,
+						targetOpacity: 1,
+						leaving: false,
+					})
+				} else {
+					existing.anchors = session.anchors.slice()
+					existing.seed = session.seed
+					existing.targetRadius = session.radius
+					existing.targetX = session.x
+					existing.targetY = session.y
+					existing.targetZ = session.z
+					existing.targetOpacity = 1
+					existing.leaving = false
+				}
+			}
+			for (const [key, existing] of visual.sessions) {
+				if (seenSessions.has(key)) continue
+				existing.leaving = true
+				existing.targetOpacity = 0
+				existing.targetRadius = Math.max(0.005, existing.radius * 0.3)
+				const origin = anchorCenter(existing.anchors)
+				if (origin !== undefined) {
+					existing.targetX = origin.x
+					existing.targetY = origin.y
+					existing.targetZ = origin.z
+				}
+			}
+		}
+
+		/**
+		 * 推进三维节点/会话的位置、半径和透明度补间。
+		 * @param visual - 视觉补间表。
+		 * @param dt - 帧间隔秒数。
+		 * @param reduced - 是否关闭动画。
+		 */
+		function stepVisualScene(visual, dt, reduced) {
+			const alpha = reduced ? 1 : 1 - Math.exp(-dt / 0.12)
+			const advance = (map, key) => {
+				for (const [id, entry] of map) {
+					entry.x += (entry.targetX - entry.x) * alpha
+					entry.y += (entry.targetY - entry.y) * alpha
+					entry.z += (entry.targetZ - entry.z) * alpha
+					entry.radius += (entry.targetRadius - entry.radius) * alpha
+					entry.opacity += (entry.targetOpacity - entry.opacity) * alpha
+					if (entry.leaving && entry.opacity < 0.01) map.delete(id)
+				}
+			}
+			advance(visual.nodes)
+			advance(visual.sessions)
+		}
+
+		/**
+		 * 三维关系图组件：维护相机、Canvas 绘制循环、可聚焦节点按钮和动态图例位置。
+		 * @param props - 场景、任务/会话数据、焦点与事件回调。
+		 */
+		function GraphSceneView(props) {
+			const {
+				scene, statuses, sessions, sessionStatus, focus, focusTarget,
+				hovered, setHovered, selectedPath, onSelect, onOpenSession,
+				pulsingTasks, parentOf, showLegend, fitSignal, size,
+			} = props
+			const canvasRef = useRef(null)
+			const legendRef = useRef(null)
+			const hitElementsRef = useRef(new Map())
+			const cameraDesiredRef = useRef(createDefaultCamera())
+			const cameraRef = useRef(createDefaultCamera())
+			/** 平滑后的相机基础距离，避免场景边界变化造成瞬间缩放。 */
+			const baseDistanceRef = useRef(null)
+			/** 聚焦任务前的相机快照；点击空白或关闭详情时复原。 */
+			const preFocusCameraRef = useRef(null)
+			const frameInfoRef = useRef(null)
+			const visualRef = useRef({ scene: null, nodes: new Map(), sessions: new Map() })
+			const dragRef = useRef(null)
+			const [dragging, setDragging] = useState(false)
+			const modelRef = useRef(null)
+			modelRef.current = {
+				scene, statuses, sessions, sessionStatus, focus, focusTarget,
+				hovered, selectedPath, pulsingTasks, parentOf, size,
+			}
+
+			useEffect(() => {
+				if (fitSignal <= 0) return
+				preFocusCameraRef.current = null
+				assignCameraState(cameraDesiredRef.current, createDefaultCamera())
+			}, [fitSignal])
+
+			useEffect(() => {
+				if (selectedPath !== '') return
+				const snapshot = preFocusCameraRef.current
+				if (snapshot === null) return
+				preFocusCameraRef.current = null
+				assignCameraState(cameraDesiredRef.current, snapshot)
+			}, [selectedPath])
+
+			useEffect(() => {
+				const host = canvasRef.current?.parentElement
+				if (host === null || host === undefined) return undefined
+				const onWheel = (event) => {
+					event.preventDefault()
+					const desired = cameraDesiredRef.current
+					const capped = clampNumber(event.deltaY, -160, 160)
+					desired.zoom = clampNumber(desired.zoom * Math.exp(capped * 0.0012), 0.55, 2.2)
+				}
+				host.addEventListener('wheel', onWheel, { passive: false })
+				return () => host.removeEventListener('wheel', onWheel)
+			}, [])
+
+			useEffect(() => {
+				const canvas = canvasRef.current
+				if (canvas === null) return undefined
+				const ctx = canvas.getContext('2d')
+				if (ctx === null) return undefined
+				const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+				let raf = 0
+				let last = typeof performance === 'undefined' ? Date.now() : performance.now()
+				const start = last
+				const draw = (timestamp) => {
+					raf = requestAnimationFrame(draw)
+					const model = modelRef.current
+					const width = Math.max(1, model.size.width)
+					const height = Math.max(1, model.size.height)
+					const dpr = Math.min(2, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1)
+					const backingWidth = Math.max(1, Math.round(width * dpr))
+					const backingHeight = Math.max(1, Math.round(height * dpr))
+					if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+						canvas.width = backingWidth
+						canvas.height = backingHeight
+					}
+					ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+					const now = typeof timestamp === 'number' ? timestamp : last
+					const dt = clampNumber((now - last) / 1000, 0.001, 0.05)
+					last = now
+					const time = reduced ? 0 : (now - start) / 1000
+					const visual = visualRef.current
+					if (visual.scene !== model.scene) {
+						syncVisualScene(visual, model.scene)
+						visual.scene = model.scene
+					}
+					stepVisualScene(visual, dt, reduced)
+					const desired = cameraDesiredRef.current
+					const camera = cameraRef.current
+					if (reduced) {
+						camera.yaw = desired.yaw
+						camera.pitch = desired.pitch
+						camera.zoom = desired.zoom
+						camera.target.x = desired.target.x
+						camera.target.y = desired.target.y
+						camera.target.z = desired.target.z
+					} else {
+						const cameraAlpha = 1 - Math.exp(-dt / 0.08)
+						camera.yaw += (desired.yaw - camera.yaw) * cameraAlpha
+						camera.pitch += (desired.pitch - camera.pitch) * cameraAlpha
+						camera.zoom += (desired.zoom - camera.zoom) * cameraAlpha
+						camera.target.x += (desired.target.x - camera.target.x) * cameraAlpha
+						camera.target.y += (desired.target.y - camera.target.y) * cameraAlpha
+						camera.target.z += (desired.target.z - camera.target.z) * cameraAlpha
+					}
+					const targetBaseDistance = baseDistanceForScene(model.scene, width, height)
+					baseDistanceRef.current = stepBaseDistance(baseDistanceRef.current, targetBaseDistance, dt, reduced)
+					const projector = createProjector3D(width, height, camera, baseDistanceRef.current)
+					frameInfoRef.current = {
+						focal: projector.focal,
+						distance: projector.distance,
+						right: projector.right,
+						up: projector.up,
+					}
+					const result = drawGraphScene(ctx, width, height, {
+						...model,
+						camera,
+						visual,
+						projector,
+						time,
+						reduced,
+					})
+					for (const [key, element] of hitElementsRef.current) {
+						const hit = result.hits.get(key)
+						if (hit === undefined) {
+							element.style.visibility = 'hidden'
+							continue
+						}
+						const radius = hit.r
+						element.style.visibility = 'visible'
+						element.style.width = `${(radius * 2).toFixed(1)}px`
+						element.style.height = `${(radius * 2).toFixed(1)}px`
+						element.style.transform = `translate(${(hit.x - radius).toFixed(1)}px, ${(hit.y - radius).toFixed(1)}px)`
+						element.style.opacity = String(clampNumber(hit.opacity, 0.05, 1))
+					}
+					const legend = legendRef.current
+					if (legend !== null) legend.dataset.position = result.busyBottom && !result.busyTop ? 'top' : 'bottom'
+				}
+				raf = requestAnimationFrame(draw)
+				return () => cancelAnimationFrame(raf)
+			}, [])
+
+			const onCanvasPointerDown = (event) => {
+				if (event.button !== 0 && event.button !== 2) return
+				if (dragRef.current !== null) return
+				const pan = event.button === 2 || event.shiftKey
+				const desired = cameraDesiredRef.current
+				dragRef.current = {
+					pointerId: event.pointerId,
+					x: event.clientX,
+					y: event.clientY,
+					mode: pan ? 'pan' : 'orbit',
+					moved: false,
+					yaw: desired.yaw,
+					pitch: desired.pitch,
+					target: { ...desired.target },
+				}
+				setDragging(true)
+				event.currentTarget.setPointerCapture?.(event.pointerId)
+				event.preventDefault()
+			}
+			const onCanvasPointerMove = (event) => {
+				const drag = dragRef.current
+				if (drag === null || drag.pointerId !== event.pointerId) return
+				const desired = cameraDesiredRef.current
+				const dx = event.clientX - drag.x
+				const dy = event.clientY - drag.y
+				if (drag.moved !== true) {
+					if (Math.hypot(dx, dy) < CANVAS_CLICK_TRAVEL) return
+					drag.moved = true
+				}
+				if (drag.mode === 'orbit') {
+					desired.yaw = drag.yaw - dx * 0.0052
+					desired.pitch = clampNumber(drag.pitch + dy * 0.0052, -1.12, 1.12)
+				} else {
+					const info = frameInfoRef.current
+					if (info === null) return
+					const scale = info.distance / info.focal
+					desired.target.x = drag.target.x - info.right.x * dx * scale + info.up.x * dy * scale
+					desired.target.y = drag.target.y - info.right.y * dx * scale + info.up.y * dy * scale
+					desired.target.z = drag.target.z - info.right.z * dx * scale + info.up.z * dy * scale
+				}
+				event.preventDefault()
+			}
+			const endCanvasPointer = (event) => {
+				const drag = dragRef.current
+				if (drag === null) return
+				dragRef.current = null
+				setDragging(false)
+				if (event?.pointerId !== undefined) event.currentTarget.releasePointerCapture?.(event.pointerId)
+				if (drag.mode === 'orbit' && drag.moved !== true) {
+					const snapshot = preFocusCameraRef.current
+					if (snapshot !== null) {
+						preFocusCameraRef.current = null
+						assignCameraState(cameraDesiredRef.current, snapshot)
+					}
+					setHovered('')
+					if (selectedPath !== '' && typeof onSelect === 'function') onSelect('')
+				}
+			}
+			const cancelCanvasPointer = () => {
+				dragRef.current = null
+				setDragging(false)
+			}
+
+			const registerHitElement = (key) => (element) => {
+				if (element === null || element === undefined) hitElementsRef.current.delete(key)
+				else hitElementsRef.current.set(key, element)
+			}
+
+			// 点击任务节点：把相机目标移到该节点并拉近；首次聚焦前保存视角，供取消聚焦时复原。
+			const focusOnTask = (path) => {
+				const visualEntry = visualRef.current.nodes.get(path)
+				const node = visualEntry ?? scene.nodes.get(path)
+				if (node === undefined) return
+				if (preFocusCameraRef.current === null) {
+					preFocusCameraRef.current = copyCameraState(cameraDesiredRef.current)
+				}
+				const desired = cameraDesiredRef.current
+				desired.target.x = node.x
+				desired.target.y = node.y
+				desired.target.z = node.z
+				desired.zoom = FOCUS_CAMERA_ZOOM
+			}
+
+			const taskButtons = [...scene.nodes.values()].map((node) => h('button', {
+				key: `t:${node.path}`,
+				type: 'button',
+				className: 'tng-node-hit',
+				title: node.task.title,
+				'aria-label': node.task.title,
+				ref: registerHitElement(`t:${node.path}`),
+				onPointerEnter: () => setHovered(node.path),
+				onPointerLeave: () => setHovered((current) => (current === node.path ? '' : current)),
+				onFocus: () => setHovered(node.path),
+				onBlur: () => setHovered((current) => (current === node.path ? '' : current)),
+				onClick: (event) => {
+					event.stopPropagation()
+					focusOnTask(node.path)
+					onSelect(node.path)
+				},
+			}))
+			const sessionButtons = [...scene.sessions.values()].map((session) => {
+				const view = sessionStatusView(session.sessionId, sessions, sessionStatus)
+				const title = sessions?.byId?.[session.sessionId]?.displayTitle ?? session.sessionId
+				const description = `${title} · ${sessionStatusText(view)}`
+				return h('button', {
+					key: session.key,
+					type: 'button',
+					className: 'tng-node-hit tng-session-hit',
+					title: description,
+					'aria-label': description,
+					ref: registerHitElement(session.key),
+					onPointerEnter: () => setHovered(session.key),
+					onPointerLeave: () => setHovered((current) => (current === session.key ? '' : current)),
+					onFocus: () => setHovered(session.key),
+					onBlur: () => setHovered((current) => (current === session.key ? '' : current)),
+					onClick: (event) => {
+						event.stopPropagation()
+						if (typeof onOpenSession === 'function') onOpenSession(session.sessionId)
+					},
+				})
+			})
+
+			return h(React.Fragment, null,
+				h('canvas', {
+					className: 'tng-graph',
+					ref: canvasRef,
+					'data-dragging': dragging,
+					onPointerDown: onCanvasPointerDown,
+					onPointerMove: onCanvasPointerMove,
+					onPointerUp: endCanvasPointer,
+					onPointerCancel: cancelCanvasPointer,
+					onLostPointerCapture: cancelCanvasPointer,
+					onContextMenu: (event) => event.preventDefault(),
+				}),
+				taskButtons,
+				sessionButtons,
+				showLegend === false ? null : h('div', {
+					className: 'tng-legend',
+					ref: legendRef,
+					'data-position': 'bottom',
+				},
+					h('div', { className: 'tng-legend-title' }, '图例'),
+					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: '#f6b74d' } }), '阻塞依赖 · 箭头指向被阻塞方'),
+					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: '#84a4dd' } }), '项目 / 子任务'),
+					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-ring' }), '黑曜石=完成 · 菱形=进行中 · 三角=延迟 · 晶簇=未开始'),
+					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: 'transparent' } }), '同一优先级里：父任务靠内 · 子任务靠外'),
+					h('div', { className: 'tng-legend-row' },
+						h('span', { className: 'tng-legend-dots' },
+							h('i', { style: { background: SESSION_COLORS.running } }),
+							h('i', { style: { background: SESSION_COLORS.done } }),
+							h('i', { style: { background: SESSION_COLORS.pending } }),
+						),
+						'会话：蓝=执行中 · 绿=未读完成 · 黄=待审核'),
+					h('div', { className: 'tng-legend-divider' }),
+					h('div', { className: 'tng-legend-stats' }, `节点 ${scene.nodes.size} · 会话 ${scene.sessions.size} · 边 ${scene.links.length}`),
+				),
+				h('div', { className: 'tng-graph-hint' }, '拖拽空白旋转视角 · 右键平移 · 滚轮缩放 · 点击节点聚焦 · 点空白复原'),
+			)
+		}
+
+		/**
+		 * 关系图页面：布局与焦点计算后交给三维场景组件渲染。
+		 * @param props - 任务、状态、索引、筛选开关和选择/会话回调。
+		 */
 		function GraphView(props) {
 			const {
-				tasks, statuses, index, selectedPath, onSelect, showDeps, showProjects, showLegend, fitSignal,
-				sessions, sessionStatus, archivedIds, onOpenSession,
+				tasks, statuses, index, selectedPath, onSelect, showLegend, fitSignal,
+				sessions, sessionStatus, archivedIds, onOpenSession, showSessions = true,
 			} = props
-			// 节点间距：布局与每帧的防堆叠推挤用同一个值。
 			const spacing = spacingOf(props.spacing)
 			const wrapRef = useRef(null)
-			const dragRef = useRef(null)
 			const [size, setSize] = useState({ width: 720, height: 520 })
-			const [view, setView] = useState({ k: 1, x: 0, y: 0 })
-			const [dragging, setDragging] = useState(false)
 			const [hovered, setHovered] = useState('')
-			// 当前屏幕坐标（随布局变化做补间），key 为任务路径。
-			// 当前屏幕上的节点条目（位置、透明度、关联边），key 为任务路径。
-			const nodesRef = useRef(new Map())
-			// 会话节点条目，key 为 `s:<sessionId>`，与任务节点走同一套补间/淡入淡出。
-			const sessionRef = useRef(new Map())
-			// 用户手动缩放/平移之前，画布或布局变化都重新适配；之后保留用户视图。
-			const userAdjusted = useRef(false)
-			// 当前渲染的缩放/平移，以及最近一次请求的目标值；缩放与自动适配都走短补间。
-			const viewRef = useRef({ k: 1, x: 0, y: 0 })
-			const viewTargetRef = useRef({ k: 1, x: 0, y: 0 })
-			const viewAnimRef = useRef(0)
-			const viewFrameRef = useRef(0)
-			const [, forceRender] = useState(0)
-
-			// 指数缓动：每帧朝目标靠近固定比例，连续滚轮时目标可随时更新，
-			// 画面始终从当前位置继续追，带一点延迟感，不会重新起跳。
-			const settleView = () => {
-				const target = viewTargetRef.current
-				const current = viewRef.current
-				const now = typeof performance === 'undefined' ? Date.now() : performance.now()
-				const elapsed = viewFrameRef.current === 0 ? 16 : Math.max(1, Math.min(64, now - viewFrameRef.current))
-				viewFrameRef.current = now
-				const alpha = 1 - Math.exp(-elapsed / 160)
-				const next = {
-					k: current.k + (target.k - current.k) * alpha,
-					x: current.x + (target.x - current.x) * alpha,
-					y: current.y + (target.y - current.y) * alpha,
-				}
-				const settled = Math.abs(target.k - next.k) < 0.0005
-					&& Math.abs(target.x - next.x) < 0.2
-					&& Math.abs(target.y - next.y) < 0.2
-				const value = settled ? target : next
-				viewRef.current = value
-				setView(value)
-				viewAnimRef.current = settled ? 0 : requestAnimationFrame(settleView)
-			}
-
-			const followView = () => {
-				if (viewAnimRef.current !== 0) return
-				viewFrameRef.current = 0
-				viewAnimRef.current = requestAnimationFrame(settleView)
-			}
-
-			useEffect(() => () => cancelAnimationFrame(viewAnimRef.current), [])
 
 			useEffect(() => {
 				const element = wrapRef.current
@@ -1046,21 +2870,18 @@ window.__ModuleLoader__.load({
 			const graph = useMemo(() => {
 				const nodes = tasks.map((task) => ({ id: task.path, task }))
 				const links = []
-				// 父关系始终参与分层：关掉“项目”只是藏边，不改变同心圆结构。
 				const parentOf = new Map()
 				for (const task of tasks) {
 					for (const project of projectsOf(task)) {
 						const parent = resolveLink(index, project)
 						if (parent === undefined || parent.path === task.path) continue
 						if (!parentOf.has(task.path)) parentOf.set(task.path, parent.path)
-						if (showProjects) links.push({ source: parent.path, target: task.path, type: 'project' })
+						links.push({ source: parent.path, target: task.path, type: 'project' })
 					}
-					if (showDeps) {
-						for (const dependency of blockedByOf(task)) {
-							const blocker = resolveLink(index, dependency)
-							if (blocker !== undefined && blocker.path !== task.path) {
-								links.push({ source: blocker.path, target: task.path, type: 'dep' })
-							}
+					for (const dependency of blockedByOf(task)) {
+						const blocker = resolveLink(index, dependency)
+						if (blocker !== undefined && blocker.path !== task.path) {
+							links.push({ source: blocker.path, target: task.path, type: 'dep' })
 						}
 					}
 				}
@@ -1085,10 +2906,8 @@ window.__ModuleLoader__.load({
 					degree.set(link.source, (degree.get(link.source) ?? 0) + 1)
 					degree.set(link.target, (degree.get(link.target) ?? 0) + 1)
 				}
-				// 优先级档位决定圈层：已完成在内、未开始在外。
 				const tierOf = new Map()
 				for (const node of nodes) tierOf.set(node.id, statusTier(node.task, statuses))
-				// 节点多到画布放不下时按画布收紧间距，圈层关系不变。
 				const depthsOfNodes = nodes.map((node) => depths.get(node.id) ?? 0)
 				const gap = fittedSpacing(nodes.map((node) => tierOf.get(node.id)), depthsOfNodes, size.width, size.height, spacing)
 				const positions = layoutGraph(nodes, links, size.width, size.height, depths, { spacing: gap, tierOf })
@@ -1103,144 +2922,21 @@ window.__ModuleLoader__.load({
 					link(edge.target, edge.source)
 				}
 				return { nodes, links, byPath, degree, depths, adjacency, parentOf, gap }
-			}, [tasks, index, statuses, spacing, showDeps, showProjects, size.width, size.height])
+			}, [tasks, index, statuses, spacing, size.width, size.height])
 
-			// 会话状态：running / pendingInteraction / completionUnread。
-			const statusOf = (sessionId) => {
-				const table = sessionStatus
-				const entry = table === undefined || table === null ? undefined : table.get?.(sessionId)
-				return entry ?? undefined
-			}
-
-			// 与左侧会话列表同源的会话主状态：待处理（仅侧栏会展示的类型）→
-			// 自身或直属子代理执行中 → 未读完成 → 空闲。
-			const sessionViewOf = (sessionId) => {
-				const status = statusOf(sessionId)
-				const running = (status?.running ?? sessions?.byId?.[sessionId]?.running) === true
-				const runningSubagents = runningSubagentCount(sessions, sessionStatus, sessionId)
-				return { status, running, runningSubagents, state: sessionState(status, running, runningSubagents) }
-			}
-
-			// 会话 → 它关联的所有任务（来自任务 customProperties.dsh_sessions）。
-			// 一个会话可以绑多个任务，所以这里是共享节点：一张图里只画一次。
-			const tasksBySession = useMemo(() => {
-				const archived = new Set(archivedIds ?? [])
-				const map = new Map()
-				for (const node of graph.nodes) {
-					const raw = node.task?.customProperties?.dsh_sessions
-					const list = Array.isArray(raw) ? raw.map(String) : typeof raw === 'string' && raw !== '' ? [raw] : []
-					for (const id of list) {
-						if (archived.has(id)) continue
-						const bucket = map.get(id)
-						if (bucket === undefined) map.set(id, [node.id])
-						else if (!bucket.includes(node.id)) bucket.push(node.id)
-					}
-				}
-				return map
-			}, [graph.nodes, archivedIds])
-
-			// 会话目标位置：关联任务当前位置的质心外侧；同一组任务上的多个会话按角度散开。
-			// 传入一份任务条目用于计算（自动适配时传最终位置，避免用补间中的位置估算）。
-			const desiredSessions = (taskEntries = nodesRef.current) => {
-				const out = new Map()
-				const totals = new Map()
-				for (const taskPaths of tasksBySession.values()) {
-					const signature = [...taskPaths].sort().join('|')
-					totals.set(signature, (totals.get(signature) ?? 0) + 1)
-				}
-				const seen = new Map()
-				for (const [sessionId, taskPaths] of tasksBySession) {
-					const anchors = taskPaths.map((taskPath) => taskEntries.get(taskPath)).filter((entry) => entry !== undefined)
-					if (anchors.length === 0) continue
-					const centerX = anchors.reduce((sum, anchor) => sum + anchor.x, 0) / anchors.length
-					const centerY = anchors.reduce((sum, anchor) => sum + anchor.y, 0) / anchors.length
-					let angle = Math.atan2(centerY - size.height / 2, centerX - size.width / 2)
-					const signature = [...taskPaths].sort().join('|')
-					const total = totals.get(signature) ?? 1
-					const index = seen.get(signature) ?? 0
-					seen.set(signature, index + 1)
-					if (total > 1) angle += (index - (total - 1) / 2) * 0.55
-					const distance = Math.max(...anchors.map((anchor) => anchor.radius)) + 34
-					out.set(`s:${sessionId}`, {
-						sessionId,
-						x: centerX + Math.cos(angle) * distance,
-						y: centerY + Math.sin(angle) * distance,
-						radius: 4.5,
-						anchors: taskPaths,
-					})
-				}
-				// 目标点先做一次避让（只移动会话）：补间过程中也不会压到任务、彼此或连线。
-				const points = [...out.values()]
-				const taskItems = [...taskEntries.values()]
-				const segments = []
-				for (const link of graph.links) {
-					const a = taskEntries.get(link.source)
-					const b = taskEntries.get(link.target)
-					if (a === undefined || b === undefined) continue
-					segments.push({ a, b, pair: [link.source, link.target] })
-				}
-				// 会话自己的连线也要算进去：别的会话不能压在它上面。
-				for (const point of points) {
-					for (const anchorPath of point.anchors) {
-						const anchor = taskEntries.get(anchorPath)
-						if (anchor === undefined) continue
-						segments.push({ a: anchor, b: point, pair: [], owner: point.sessionId })
-					}
-				}
-				for (let pass = 0; pass < 4; pass += 1) {
-					for (const point of points) {
-						for (const task of taskItems) pushAway(task, point, task.radius + point.radius + 14)
-						for (const other of points) {
-							if (other === point) continue
-							pushAway(other, point, point.radius * 2 + 12)
-						}
-						for (const segment of segments) {
-							if (segment.owner === point.sessionId) continue
-							// 自己的关联任务之间的连线不推（会话本来就是从那里连出去的）。
-							if (segment.pair.every((taskPath) => point.anchors.includes(taskPath))) continue
-							pushOffSegment(point, segment.a, segment.b, point.radius + 7)
-						}
-					}
-				}
-				return out
-			}
-
-			// 让关系图居中并铺满画布：按任务的最终布局位置和随之算出的会话位置求包围盒。
-			const fitViewToCanvas = () => {
-				const targetEntries = new Map()
-				for (const node of graph.nodes) {
-					const target = graph.byPath.get(node.id)
-					if (target === undefined) continue
-					const degree = graph.degree.get(node.id) ?? 0
-					const depth = graph.depths.get(node.id) ?? 0
-					targetEntries.set(node.id, {
-						x: target.x,
-						y: target.y,
-						radius: 6 + Math.min(7, degree * 1.1) + (depth === 0 ? 2 : 0),
-					})
-				}
-				const fitted = fitViewTransform(
-					[...targetEntries.values(), ...desiredSessions(targetEntries).values()],
-					size.width,
-					size.height,
-				)
-				if (fitted === undefined) return
-				viewTargetRef.current = fitted
-				followView()
-			}
-
-			// 工具栏的「居中并铺满画布」按钮：重置为自动适配并立即适配一次。
-			useEffect(() => {
-				if (fitSignal <= 0) return
-				userAdjusted.current = false
-				fitViewToCanvas()
-			}, [fitSignal])
-
-			// 正在执行的任务：自身 + 祖先链都要呼吸，形成“整条关联路径”。
+			const tasksBySession = useMemo(() => indexTasksBySession(tasks, archivedIds), [tasks, archivedIds])
+			const visibleTasksBySession = useMemo(
+				() => (showSessions === false ? new Map() : tasksBySession),
+				[showSessions, tasksBySession],
+			)
+			const scene = useMemo(
+				() => buildScene3D(graph, visibleTasksBySession, statuses, size.width, size.height),
+				[graph, visibleTasksBySession, statuses, size.width, size.height],
+			)
 			const pulsingTasks = useMemo(() => {
 				const set = new Set()
 				for (const [sessionId, taskPaths] of tasksBySession) {
-					if (sessionViewOf(sessionId).state !== 'running') continue
+					if (sessionStatusView(sessionId, sessions, sessionStatus).state !== 'running') continue
 					for (const taskPath of taskPaths) {
 						let current = taskPath
 						for (let depth = 0; depth < 20 && current !== undefined && !set.has(current); depth += 1) {
@@ -1251,549 +2947,33 @@ window.__ModuleLoader__.load({
 				}
 				return set
 			}, [tasksBySession, graph.parentOf, sessionStatus, sessions])
-
-			// 悬停聚焦：任务 → 自身 + 相邻任务 + 这些任务上的会话；会话 → 自身 + 关联任务的上溯链。
+			const focusTarget = hovered !== '' && (showSessions !== false || !hovered.startsWith('s:')) ? hovered : selectedPath
 			const focus = useMemo(
-				() => resolveFocus(hovered, graph.adjacency, graph.parentOf, tasksBySession),
-				[hovered, graph.adjacency, graph.parentOf, tasksBySession],
-			)
-
-			// 节点太多时关掉漂浮动画，避免上百个 SVG 动画拖慢渲染。
-			const drifting = graph.nodes.length <= 250
-
-			// 布局/筛选变化：位置补间 + 新任务渐入、离开的任务渐出，边跟着端点一起淡。
-			// 会话节点走同一套补间与淡入淡出，并和任务一起做不重叠推挤。
-			useEffect(() => {
-				const live = nodesRef.current
-				const liveSessions = sessionRef.current
-				const targets = graph.byPath
-				const now = () => (typeof performance === 'undefined' ? Date.now() : performance.now())
-				const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
-
-				// 本帧的边挂到两端条目上，节点淡出时它的边跟着淡。
-				const edgesByPath = new Map()
-				for (const link of graph.links) {
-					const key = `${link.type}|${link.source}|${link.target}`
-					for (const path of [link.source, link.target]) {
-						if (!edgesByPath.has(path)) edgesByPath.set(path, [])
-						edgesByPath.get(path).push({ key, source: link.source, target: link.target, type: link.type })
-					}
-				}
-
-				const origin = new Map()
-				for (const node of graph.nodes) {
-					const target = targets.get(node.id)
-					if (target === undefined) continue
-					const degree = graph.degree.get(node.id) ?? 0
-					const depth = graph.depths.get(node.id) ?? 0
-					const radius = 6 + Math.min(7, degree * 1.1) + (depth === 0 ? 2 : 0)
-					const entry = live.get(node.id)
-					if (entry === undefined) {
-						live.set(node.id, {
-							task: node.task, radius, depth,
-							x: target.x, y: target.y, opacity: 0, targetOpacity: 1, leaving: false,
-							edges: edgesByPath.get(node.id) ?? [],
-						})
-						origin.set(node.id, { x: target.x, y: target.y, opacity: 0 })
-					} else {
-						entry.task = node.task
-						entry.radius = radius
-						entry.depth = depth
-						entry.leaving = false
-						entry.targetOpacity = 1
-						entry.edges = edgesByPath.get(node.id) ?? []
-						origin.set(node.id, { x: entry.x, y: entry.y, opacity: entry.opacity })
-					}
-				}
-
-				// 被筛掉的任务：留在原地淡出，结束再移除。
-				for (const [path, entry] of live) {
-					if (targets.has(path)) continue
-					entry.leaving = true
-					entry.targetOpacity = 0
-					origin.set(path, { x: entry.x, y: entry.y, opacity: entry.opacity })
-				}
-
-				// 会话条目：出现时从 0 渐入，消失时淡出后再移除。
-				const sessionOrigin = new Map()
-				for (const sessionId of tasksBySession.keys()) {
-					const key = `s:${sessionId}`
-					const entry = liveSessions.get(key)
-					if (entry === undefined) {
-						liveSessions.set(key, {
-							key, sessionId, radius: 4.5,
-							x: 0, y: 0, placed: false,
-							opacity: 0, targetOpacity: 1, leaving: false,
-						})
-						sessionOrigin.set(key, { opacity: 0 })
-					} else {
-						entry.leaving = false
-						entry.targetOpacity = 1
-						// 变化前的位置必须一起记下来，否则补间基准缺 x/y 会算出 NaN（节点会漂到原点）。
-						sessionOrigin.set(key, { x: entry.x, y: entry.y, opacity: entry.opacity })
-					}
-				}
-				for (const [key, entry] of liveSessions) {
-					if (tasksBySession.has(entry.sessionId)) continue
-					entry.leaving = true
-					entry.targetOpacity = 0
-					sessionOrigin.set(key, { opacity: entry.opacity })
-				}
-
-
-				// 用户还没手动缩放/平移时，按当前最终布局让节点刚好铺满画布；
-				// 画布尺寸或任务变化后重新适配，避免初始尺寸偏差导致偏移。
-				if (!userAdjusted.current && targets.size > 0) {
-					const element = wrapRef.current
-					const measured = element !== null
-						&& Math.abs(element.clientWidth - size.width) <= 1
-						&& Math.abs(element.clientHeight - size.height) <= 1
-					if (measured) fitViewToCanvas()
-				}
-
-				if (reduced) {
-					for (const [path, entry] of live) {
-						const target = targets.get(path)
-						if (target !== undefined && !entry.leaving) { entry.x = target.x; entry.y = target.y }
-						entry.opacity = entry.targetOpacity
-						if (entry.leaving) live.delete(path)
-					}
-					for (const [key, target] of desiredSessions()) {
-						const entry = liveSessions.get(key)
-						if (entry === undefined) continue
-						entry.x = target.x
-						entry.y = target.y
-						entry.placed = true
-					}
-					for (const [key, entry] of liveSessions) {
-						entry.opacity = entry.targetOpacity
-						if (entry.leaving) liveSessions.delete(key)
-					}
-					forceRender((value) => value + 1)
-					return undefined
-				}
-
-				const start = now()
-				let frame = 0
-				const step = () => {
-					const progress = Math.min(1, (now() - start) / MOVE_MS)
-					const eased = 1 - (1 - progress) ** 3
-					for (const [path, entry] of [...live]) {
-						const from = origin.get(path) ?? { x: entry.x, y: entry.y, opacity: entry.opacity }
-						const target = targets.get(path)
-						if (target !== undefined && !entry.leaving) {
-							entry.x = from.x + (target.x - from.x) * eased
-							entry.y = from.y + (target.y - from.y) * eased
-						}
-						entry.opacity = from.opacity + (entry.targetOpacity - from.opacity) * eased
-						if (entry.leaving && progress >= 1) live.delete(path)
-					}
-					// 移动途中也不允许堆叠：任务之间先互相推开（保持原来的力导向结果），
-					// 再算会话目标点——这样会话避让用的是本帧最终的节点位置，不会算完又被挤歪。
-					separateNodes([...live.values()], graph.gap, live.size > 120 ? 2 : 5, { width: size.width, height: size.height })
-					const desired = desiredSessions()
-					stepSessions(liveSessions, desired, sessionOrigin, eased)
-					for (const [key, entry] of [...liveSessions]) {
-						if (entry.leaving && progress >= 1) liveSessions.delete(key)
-					}
-					forceRender((value) => value + 1)
-					if (progress < 1) frame = requestAnimationFrame(step)
-				}
-				frame = requestAnimationFrame(step)
-				return () => cancelAnimationFrame(frame)
-			}, [graph, tasksBySession, size.width, size.height])
-
-			useEffect(() => {
-				const element = wrapRef.current
-				if (element === null) return undefined
-				const onWheel = (event) => {
-					event.preventDefault()
-					userAdjusted.current = true
-					const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-					const base = viewTargetRef.current
-					const nextK = Math.min(2.6, Math.max(0.4, base.k * factor))
-					const rect = element.getBoundingClientRect()
-					const px = event.clientX - rect.left
-					const py = event.clientY - rect.top
-					const ratio = nextK / base.k
-					const target = { k: nextK, x: px - (px - base.x) * ratio, y: py - (py - base.y) * ratio }
-					viewTargetRef.current = target
-					followView()
-				}
-				element.addEventListener('wheel', onWheel, { passive: false })
-				return () => element.removeEventListener('wheel', onWheel)
-			}, [])
-
-			const taskStatusColor = (status) => {
-				const hit = (statuses ?? []).find((entry) => entry.value === status || entry.id === status)
-				return hit?.color ?? 'var(--dsw-alias-label-secondary)'
-			}
-
-			// 只有背景（画布矩形）能起拖拽，节点保留自己的点击。
-			const onPointerDown = (event) => {
-				const target = event.target
-				const onCanvas = target === event.currentTarget || target?.dataset?.canvas === '1'
-				if (!onCanvas) return
-				userAdjusted.current = true
-				cancelAnimationFrame(viewAnimRef.current)
-				viewAnimRef.current = 0
-				viewFrameRef.current = 0
-				viewTargetRef.current = viewRef.current
-				dragRef.current = { x: event.clientX, y: event.clientY, startX: viewRef.current.x, startY: viewRef.current.y }
-				setDragging(true)
-				event.currentTarget.setPointerCapture?.(event.pointerId)
-			}
-			const onPointerMove = (event) => {
-				const drag = dragRef.current
-				if (drag === null) return
-				const next = {
-					k: viewRef.current.k,
-					x: drag.startX + (event.clientX - drag.x),
-					y: drag.startY + (event.clientY - drag.y),
-				}
-				viewRef.current = next
-				viewTargetRef.current = next
-				setView(next)
-			}
-			const endDrag = () => { dragRef.current = null; setDragging(false) }
-			// 离开画布时同时收掉拖拽与悬停高亮。
-			const leaveCanvas = () => { endDrag(); setHovered('') }
-
-			if (graph.nodes.length === 0 && nodesRef.current.size === 0) {
-				return h('div', { className: 'tng-empty' }, '当前过滤条件下没有任务。')
-			}
-
-			// 渲染用当前屏幕条目（含正在淡出的任务），边按端点去重。
-			// 首帧（effect 还没跑）按布局结果先建一份透明条目，随后由 effect 渐入。
-			if (nodesRef.current.size === 0 && graph.nodes.length > 0) {
-				for (const node of graph.nodes) {
-					const target = graph.byPath.get(node.id)
-					if (target === undefined) continue
-					const degree = graph.degree.get(node.id) ?? 0
-					const depth = graph.depths.get(node.id) ?? 0
-					nodesRef.current.set(node.id, {
-						task: node.task,
-						radius: 6 + Math.min(7, degree * 1.1) + (depth === 0 ? 2 : 0),
-						depth,
-						x: target.x,
-						y: target.y,
-						opacity: 0,
-						targetOpacity: 1,
-						leaving: false,
-						edges: [],
-					})
-				}
-			}
-			// 渲染用当前屏幕条目（含正在淡出的任务），边按端点去重。
-			const entries = [...nodesRef.current.values()]
-			const drawnEdges = []
-			const seenEdges = new Set()
-			for (const entry of entries) {
-				for (const edge of entry.edges) {
-					if (seenEdges.has(edge.key)) continue
-					seenEdges.add(edge.key)
-					drawnEdges.push(edge)
-				}
-			}
-			if (drawnEdges.length === 0) {
-				for (const link of graph.links) {
-					drawnEdges.push({ key: `${link.type}|${link.source}|${link.target}`, source: link.source, target: link.target, type: link.type })
-				}
-			}
-
-			// 首帧同样先给会话条目落位（与任务一样透明起始，随后由 effect 渐入）。
-			if (sessionRef.current.size === 0 && tasksBySession.size > 0) {
-				for (const [sessionId, taskPaths] of tasksBySession) {
-					const anchors = taskPaths.map((taskPath) => nodesRef.current.get(taskPath)).filter((entry) => entry !== undefined)
-					if (anchors.length === 0) continue
-					const centerX = anchors.reduce((sum, anchor) => sum + anchor.x, 0) / anchors.length
-					const centerY = anchors.reduce((sum, anchor) => sum + anchor.y, 0) / anchors.length
-					const outX = centerX - size.width / 2
-					const outY = centerY - size.height / 2
-					const length = Math.hypot(outX, outY) || 1
-					const distance = Math.max(...anchors.map((anchor) => anchor.radius)) + 34
-					sessionRef.current.set(`s:${sessionId}`, {
-						key: `s:${sessionId}`,
-						sessionId,
-						radius: 4.5,
-						x: centerX + (outX / length) * distance,
-						y: centerY + (outY / length) * distance,
-						placed: true,
-						opacity: 0,
-						targetOpacity: 1,
-						leaving: false,
-					})
-				}
-			}
-
-			// 同一对任务的「依赖 + 项目」两条边只画一条（依赖优先），否则会完全重合。
-			{
-				const byPair = new Map()
-				const merged = []
-				for (const link of drawnEdges) {
-					const pairKey = [link.source, link.target].sort().join('|')
-					const existing = byPair.get(pairKey)
-					if (existing === undefined) {
-						const copy = { ...link, pairKey }
-						byPair.set(pairKey, copy)
-						merged.push(copy)
-						continue
-					}
-					if (link.type === 'dep' && existing.type !== 'dep') {
-						existing.type = 'dep'
-						existing.key = `${existing.key}|dep`
-					}
-				}
-				drawnEdges.length = 0
-				drawnEdges.push(...merged)
-			}
-
-			// 会话节点：一个会话只画一次（共享节点），位置来自补间后的条目，
-			// 再分别连线到它关联的每个任务——一对多时是星形。
-			const sessionNodes = []
-			for (const entry of sessionRef.current.values()) {
-				const taskPaths = tasksBySession.get(entry.sessionId)
-				if (taskPaths === undefined) continue
-				const anchors = taskPaths.map((taskPath) => nodesRef.current.get(taskPath)).filter((anchor) => anchor !== undefined)
-				if (anchors.length === 0) continue
-				const view = sessionViewOf(entry.sessionId)
-				sessionNodes.push({
-					key: entry.key,
-					sessionId: entry.sessionId,
-					title: sessions?.byId?.[entry.sessionId]?.displayTitle ?? entry.sessionId,
-					x: entry.x,
-					y: entry.y,
-					anchors,
-					anchorPaths: taskPaths,
-					opacity: entry.opacity,
-					status: view.status,
-					running: view.running,
-					runningSubagents: view.runningSubagents,
-					state: view.state,
-				})
-			}
-			const sessionColor = (node) => {
-				switch (node.state) {
-					case 'pending': return 'var(--dsw-alias-state-warn-primary)'
-					case 'running': return 'var(--dsw-alias-brand-primary)'
-					case 'done': return 'var(--dsw-alias-state-success-primary)'
-					case 'failed': return 'var(--dsw-alias-state-error-primary)'
-					default: return 'var(--dsw-alias-border-l2)'
-				}
-			}
-
-			// 标签：沿半径朝外贴在节点旁。图是圆的，文字也朝外散开，比全部堆在
-			// 圆点正下方更不容易互相压住。
-			const { labels: labelsByPath, soft: softLabels } = planLabels(
-				entries,
-				view.k,
-				(path) => (path === hovered ? 0 : path === selectedPath ? 1 : pulsingTasks.has(path) ? 2 : 3),
+				() => resolveFocus(focusTarget, graph.adjacency, graph.parentOf, visibleTasksBySession),
+				[focusTarget, graph.adjacency, graph.parentOf, visibleTasksBySession],
 			)
 
 			return h('div', { className: 'tng-graph-wrap', ref: wrapRef },
-				h('svg', {
-					className: 'tng-graph',
-					viewBox: `0 0 ${size.width} ${size.height}`,
-					'data-dragging': dragging,
-					onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerLeave: leaveCanvas,
-				},
-					h('defs', null,
-						h('marker', { id: 'tng-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' },
-							h('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: 'var(--dsw-alias-state-warn-primary)' }),
-						),
-					),
-					h('rect', {
-						'data-canvas': '1', x: 0, y: 0, width: size.width, height: size.height, fill: 'transparent',
+				graph.nodes.length === 0
+					? h('div', { className: 'tng-empty' }, '当前过滤条件下没有任务。')
+					: h(GraphSceneView, {
+						scene,
+						statuses,
+						sessions,
+						sessionStatus,
+						focus,
+						focusTarget,
+						hovered,
+						setHovered,
+						selectedPath,
+						onSelect,
+						onOpenSession,
+						pulsingTasks,
+						parentOf: graph.parentOf,
+						showLegend,
+						fitSignal,
+						size,
 					}),
-					h('g', { transform: `translate(${view.x} ${view.y}) scale(${view.k})` },
-						drawnEdges.map((link) => {
-							const a = nodesRef.current.get(link.source)
-							const b = nodesRef.current.get(link.target)
-							if (a === undefined || b === undefined) return null
-							const related = focus !== null && (focus.tasks.has(link.source) || focus.tasks.has(link.target))
-							const dimmed = focus !== null && !related
-							// 执行中的会话会把「任务 → 祖先任务」这条关联路径点亮并流动。
-							const flowing = link.type === 'project'
-								&& pulsingTasks.has(link.source) && pulsingTasks.has(link.target)
-								&& (graph.parentOf.get(link.source) === link.target || graph.parentOf.get(link.target) === link.source)
-							const base = dimmed ? 0.06 : related ? 1 : 0.85
-							// 直线，但按两端半径裁短：线只画在两个圆点之间，不压在节点上。
-							const segment = trimmedSegment(
-								a, b,
-								a.radius * (0.7 + 0.3 * a.opacity),
-								b.radius * (0.7 + 0.3 * b.opacity) + (link.type === 'dep' ? 3 : 0),
-							)
-							if (segment === undefined) return null
-							return h('line', {
-								key: link.key,
-								className: flowing ? 'tng-edge tng-pulse-edge' : 'tng-edge',
-								x1: segment.x1, y1: segment.y1, x2: segment.x2, y2: segment.y2,
-								stroke: flowing
-									? 'var(--dsw-alias-brand-primary)'
-									: link.type === 'dep' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-border-l2)',
-								strokeWidth: flowing ? 2 : related ? 2.4 : link.type === 'dep' ? 1.6 : 1,
-								strokeDasharray: link.type === 'dep' ? undefined : '4 3',
-								strokeLinecap: 'round',
-								markerEnd: link.type === 'dep' ? 'url(#tng-arrow)' : undefined,
-								opacity: base * Math.min(a.opacity, b.opacity),
-							})
-						}),
-						entries.map((entry, nodeIndex) => {
-							const path = entry.task.path
-							// 淡入时圆点由小变大，淡出时缩回去。
-							const radius = entry.radius * (0.7 + 0.3 * entry.opacity)
-							const active = path === selectedPath
-							const label = labelsByPath.get(path)
-							const lines = label?.lines ?? []
-							const isHovered = path === hovered
-							const isRelated = focus !== null && focus.tasks.has(path)
-							const dimmed = focus !== null && !isRelated
-							return h('g', {
-								key: path,
-								className: 'tng-node',
-								transform: `translate(${entry.x} ${entry.y})`,
-								// 悬停 / 选中 / 聚焦时标签才完全显形，平时半透明（见 CSS）。
-								'data-focus': isHovered || active || isRelated,
-								'data-soft': softLabels.has(path),
-								style: {
-									cursor: 'pointer',
-									opacity: (dimmed ? 0.14 : 1) * entry.opacity,
-									filter: dimmed
-										? 'grayscale(1)'
-										: isHovered
-											? 'drop-shadow(0 0 6px var(--dsw-alias-brand-primary))'
-											: isRelated ? 'drop-shadow(0 0 3px var(--dsw-alias-brand-primary))' : undefined,
-								},
-								onPointerEnter: () => setHovered(path),
-								onPointerLeave: () => setHovered((current) => (current === path ? '' : current)),
-								onPointerDown: (event) => event.stopPropagation(),
-								onClick: (event) => { event.stopPropagation(); onSelect(path) },
-							},
-								// 漂浮：外层负责定位，内层只做缓慢位移，互不覆盖。
-								h('g', {
-									className: drifting ? 'tng-float' : undefined,
-									style: drifting ? {
-										animationDuration: `${(5.5 + (nodeIndex % 6) * 0.8).toFixed(1)}s`,
-										animationDelay: `-${((nodeIndex * 1.7) % 9).toFixed(2)}s`,
-									} : undefined,
-								},
-									h('title', null, entry.task.title),
-									h('circle', {
-										r: radius, fill: taskStatusColor(entry.task.status),
-										stroke: active ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-bg-base)',
-										strokeWidth: active ? 2.5 : 1.5,
-									}),
-									pulsingTasks.has(path) ? h('circle', {
-										className: 'tng-pulse-node',
-										r: radius + 6,
-										fill: 'none',
-										stroke: 'var(--dsw-alias-brand-primary)',
-										strokeWidth: 1.4,
-										pointerEvents: 'none',
-									}) : null,
-									// 透明命中区：悬停/点击不必精确点到圆点。
-									h('circle', { r: radius + 8, fill: 'transparent' }),
-									lines.length === 0 ? null : h('text', {
-										className: 'tng-node-label',
-										// 标签位置按画布算好后换成节点内的相对坐标。
-										x: label.x - entry.x,
-										y: label.y - entry.y,
-										textAnchor: label.anchor,
-										style: { paintOrder: 'stroke', stroke: 'var(--dsw-alias-bg-base)', strokeWidth: 3, strokeLinejoin: 'round' },
-									}, lines.map((line, lineIndex) => h('tspan', {
-										key: lineIndex,
-										x: label.x - entry.x,
-										dy: lineIndex === 0 ? 0 : 11,
-									}, line))),
-								),
-							)
-						}),
-						// 任务 ↔ 会话的关联路径：同样裁到两端边缘，不覆盖节点。
-						// 从会话画到任务，虚线动画（stroke-dashoffset 递减）就是「会话 → 任务」的方向。
-						sessionNodes.map((node) => {
-							const running = node.state === 'running'
-							const related = focus === null
-								|| focus.sessions.has(node.sessionId)
-								|| node.anchorPaths.some((taskPath) => focus.tasks.has(taskPath))
-							const sessionRadius = 4.5 * (0.7 + 0.3 * node.opacity)
-							return node.anchors.map((anchor, index) => {
-								const segment = trimmedSegment(
-									node, anchor,
-									sessionRadius,
-									anchor.radius * (0.7 + 0.3 * anchor.opacity) + 3,
-								)
-								if (segment === undefined) return null
-								return h('line', {
-									key: `se|${node.key}|${index}`,
-									className: running ? 'tng-edge tng-pulse-edge' : 'tng-edge',
-									x1: segment.x1, y1: segment.y1, x2: segment.x2, y2: segment.y2,
-									stroke: sessionColor(node),
-									strokeWidth: related && focus !== null ? 2 : running ? 1.6 : 1,
-									strokeDasharray: running ? undefined : '2 3',
-									strokeLinecap: 'round',
-									opacity: (focus !== null && !related ? 0.06 : 0.9) * node.opacity,
-								})
-							})
-						}),
-						sessionNodes.map((node) => {
-							const running = node.state === 'running'
-							const isHovered = hovered === `s:${node.sessionId}`
-							const related = focus === null
-								|| focus.sessions.has(node.sessionId)
-								|| node.anchorPaths.some((taskPath) => focus.tasks.has(taskPath))
-							const dimmed = focus !== null && !related
-							// 与任务节点一致：淡入时由小变大，淡出时缩回去。
-							const radius = 4.5 * (0.7 + 0.3 * node.opacity)
-							return h('g', {
-								key: `sn|${node.key}`,
-								className: 'tng-session-node',
-								transform: `translate(${node.x} ${node.y})`,
-								style: {
-									opacity: (dimmed ? 0.14 : 1) * node.opacity,
-									filter: dimmed
-										? 'grayscale(1)'
-										: isHovered
-											? 'drop-shadow(0 0 6px var(--dsw-alias-brand-primary))'
-											: related && focus !== null ? 'drop-shadow(0 0 3px var(--dsw-alias-brand-primary))' : undefined,
-								},
-								onPointerDown: (event) => event.stopPropagation(),
-								onPointerEnter: () => setHovered(`s:${node.sessionId}`),
-								onPointerLeave: () => setHovered((current) => (current === `s:${node.sessionId}` ? '' : current)),
-								onClick: (event) => {
-									event.stopPropagation()
-									if (typeof onOpenSession === 'function') onOpenSession(node.sessionId)
-								},
-							},
-								h('title', null, `${node.title} · ${sessionStatusText(node)}`),
-									running ? h('circle', {
-										className: 'tng-pulse-node',
-										r: radius + 4.5,
-										fill: 'none',
-										stroke: sessionColor(node),
-										strokeWidth: 1,
-										pointerEvents: 'none',
-									}) : null,
-									h('circle', {
-										r: radius,
-										fill: sessionColor(node),
-										stroke: 'var(--dsw-alias-bg-base)',
-										strokeWidth: 1,
-									}),
-								h('circle', { r: 9, fill: 'transparent' }),
-							)
-						}),
-					),
-				),
-				showLegend === false ? null : h('div', { className: 'tng-legend' },
-					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: 'var(--dsw-alias-state-warn-primary)' } }), '阻塞依赖（箭头指向被阻塞方）'),
-					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: 'var(--dsw-alias-border-l2)' } }), '项目 / 子任务'),
-					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-ring' }), '内圈优先级更高：已完成 → 进行中 → 延迟 → 未开始'),
-					h('div', { className: 'tng-legend-row' }, h('span', null, '同一优先级里：父任务靠内 · 子任务靠外')),
-					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: 'var(--dsw-alias-brand-primary)', borderRadius: '50%' } }), '小圆点 = 关联会话（执行中呼吸）'),
-					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: 'var(--dsw-alias-state-success-primary)', borderRadius: '50%' } }), '绿 = 有未读完成'),
-					h('div', { className: 'tng-legend-row' }, h('span', { className: 'tng-legend-swatch', style: { background: 'var(--dsw-alias-state-warn-primary)', borderRadius: '50%' } }), '黄 = 待审核 / 待选择'),
-					h('div', { className: 'tng-legend-row' }, h('span', null, `节点 ${graph.nodes.length} · 会话 ${sessionNodes.length} · 边 ${graph.links.length}`)),
-				),
 			)
 		}
 
@@ -1829,6 +3009,113 @@ window.__ModuleLoader__.load({
 				}
 			}
 			return { tasks, sessions }
+		}
+
+		/**
+		 * 汇总当前可见任务图的关联数、会话数与连接枢纽排名。
+		 * @param tasks - 当前筛选后的任务。
+		 * @param index - 任务链接索引。
+		 * @param archivedIds - 归档会话 id。
+		 * @param showSessions - 是否显示会话节点；隐藏时不统计会话。
+		 * @returns `{ links, sessions, hubs }`。
+		 */
+		function summarizeTaskGraph(tasks, index, archivedIds, showSessions = true) {
+			const degree = new Map()
+			const pairs = new Set()
+			const sessionIds = new Set()
+			const archived = new Set(archivedIds ?? [])
+			const addLink = (source, target) => {
+				if (source === target) return
+				const key = source < target ? `${source}|${target}` : `${target}|${source}`
+				if (pairs.has(key)) return
+				pairs.add(key)
+				degree.set(source, (degree.get(source) ?? 0) + 1)
+				degree.set(target, (degree.get(target) ?? 0) + 1)
+			}
+			for (const task of tasks) {
+				const raw = task?.customProperties?.dsh_sessions
+				const ids = Array.isArray(raw) ? raw.map(String) : typeof raw === 'string' && raw !== '' ? [raw] : []
+				if (showSessions !== false) {
+					for (const id of ids) if (!archived.has(id)) sessionIds.add(id)
+				}
+				for (const project of projectsOf(task)) {
+					const parent = resolveLink(index, project)
+					if (parent !== undefined && parent.path !== task.path) {
+						addLink(parent.path, task.path)
+					}
+				}
+				for (const dependency of blockedByOf(task)) {
+					const blocker = resolveLink(index, dependency)
+					if (blocker !== undefined && blocker.path !== task.path) addLink(blocker.path, task.path)
+				}
+			}
+			const hubs = tasks
+				.map((task) => ({ task, count: degree.get(task.path) ?? 0 }))
+				.filter((item) => item.count > 0)
+				.sort((a, b) => b.count - a.count || String(a.task.title ?? '').localeCompare(String(b.task.title ?? ''), 'zh-Hans-CN'))
+				.slice(0, 6)
+			return { links: pairs.size, sessions: sessionIds.size, hubs }
+		}
+
+		/**
+		 * 未选中任务时的右侧图谱概览：统计、连接枢纽与操作提示。
+		 * @param props - 任务、状态、索引、显示开关和选择回调。
+		 */
+		function GraphOverview(props) {
+			const { tasks, statuses, index, archivedIds, onSelect, showSessions = true } = props
+			const summary = useMemo(
+				() => summarizeTaskGraph(tasks, index, archivedIds, showSessions),
+				[tasks, index, archivedIds, showSessions],
+			)
+			const max = Math.max(1, summary.hubs[0]?.count ?? 1)
+			const stats = [
+				['任务', tasks.length],
+				['关联', summary.links],
+				['会话', summary.sessions],
+			]
+			return h('div', { className: 'tng-pane' },
+				h('div', { className: 'tng-overview' },
+					h('div', { className: 'tng-overview-kicker' }, '图谱概览'),
+					h('h2', { className: 'tng-overview-title' }, '任务关系图谱'),
+					h('div', { className: 'tng-overview-sub' }, 'TaskNotes · 任务与执行会话网络'),
+					h('p', { className: 'tng-overview-desc' }, '把任务依赖、项目归属和执行会话织成一张可漫游的图。悬停节点聚焦相邻关系，点击节点查看任务详情。'),
+					h('div', { className: 'tng-overview-stats' },
+						stats.map(([label, value]) => h('div', { key: label, className: 'tng-overview-stat' },
+							h('div', { className: 'tng-overview-stat-label' }, label),
+							h('div', { className: 'tng-overview-stat-value' }, String(value)),
+						)),
+					),
+					h('div', { className: 'tng-overview-section-title' },
+						h('span', null, '连接枢纽'),
+						h('span', { className: 'tng-overview-sort' }, '按关联数排序'),
+					),
+					summary.hubs.length === 0
+						? h('div', { className: 'tng-muted' }, '当前筛选下还没有可排序的关联。')
+						: h('div', { className: 'tng-hub-list' },
+							summary.hubs.map(({ task, count }) => {
+								const color = taskNodeColor(task, statuses)
+								return h('button', {
+									key: task.path,
+									type: 'button',
+									className: 'tng-hub',
+									title: `查看「${task.title}」`,
+									onClick: () => onSelect(task.path),
+								},
+									h('span', { className: 'tng-hub-dot', style: { background: color } }),
+									h('span', { className: 'tng-hub-title' }, stripDatePrefix(task.title)),
+									h('span', { className: 'tng-hub-bar' },
+										h('i', { style: { width: `${Math.round((count / max) * 100)}%`, background: color } }),
+									),
+									h('span', { className: 'tng-hub-count' }, String(count)),
+								)
+							}),
+						),
+					h('div', { className: 'tng-overview-foot' },
+						h('div', null, '拖拽空白旋转视角 · 右键平移 · 滚轮缩放'),
+						h('div', null, '点击节点聚焦并打开详情；点击空白取消聚焦、恢复聚焦前视图；右上角可居中并铺满画布。'),
+					),
+				),
+			)
 		}
 
 		/**
@@ -1932,17 +3219,21 @@ window.__ModuleLoader__.load({
 		 * @param entries - 当前屏幕节点条目，需带 `x`、`y`、`radius`、`opacity`、`task`。
 		 * @param scale - 当前缩放比例，决定标签内容。
 		 * @param priorityOf - 节点路径 → 优先级（数字小的先占位）。
+		 * @param bounds - 可选可见区域 `{ x1, y1, x2, y2 }`，超出时优先换到另一侧。
+		 * @param screenSpace - 为 true 时 `entries` 已是屏幕坐标，固定按屏幕字号排标签。
 		 * @returns `{ labels, soft, boxes }`：路径 → `{ lines, anchor, x, y }`（画布坐标）、
 		 *   被迫压暗的路径集合，以及每个标签最终占用的矩形（用于核对不压节点、不互相重叠）。
 		 */
-		function planLabels(entries, scale, priorityOf) {
+		function planLabels(entries, scale, priorityOf, bounds, screenSpace = false) {
 			const labels = new Map()
 			const soft = new Set()
 			const placed = new Map()
 			if (entries.length === 0) return { labels, soft, boxes: placed }
+			// 标签字号在屏幕上保持恒定；布局坐标渲染时换算成 1/scale，屏幕坐标模式固定为 1。
+			const unit = screenSpace ? 1 : 1 / Math.max(0.1, Number(scale) || 1)
 			const candidates = []
 			for (const entry of entries) {
-				const lines = labelLines(entry.task?.title, scale)
+				const lines = labelLines(entry.task?.title, screenSpace ? 1.2 : scale)
 				if (lines.length === 0) continue
 				candidates.push({ entry, lines, priority: priorityOf?.(entry.task.path) ?? 3 })
 			}
@@ -1952,7 +3243,7 @@ window.__ModuleLoader__.load({
 				path: entry.task?.path,
 				x: entry.x,
 				y: entry.y,
-				radius: entry.radius * (0.7 + 0.3 * entry.opacity) + 4,
+				radius: entry.radius * (0.7 + 0.3 * entry.opacity) + 4 * unit,
 			}))
 			const centre = entries.reduce(
 				(acc, entry) => ({ x: acc.x + entry.x / entries.length, y: acc.y + entry.y / entries.length }),
@@ -1963,44 +3254,48 @@ window.__ModuleLoader__.load({
 				&& footprint.x + footprint.radius > box.x1 && footprint.x - footprint.radius < box.x2
 				&& footprint.y + footprint.radius > box.y1 && footprint.y - footprint.radius < box.y2)
 			const overlapsLabel = (box) => boxes.some((other) => !(box.x2 < other.x1 || box.x1 > other.x2 || box.y2 < other.y1 || box.y1 > other.y2))
+			const insideBounds = (box) => bounds === undefined
+				|| (box.x1 >= bounds.x1 && box.x2 <= bounds.x2 && box.y1 >= bounds.y1 && box.y2 <= bounds.y2)
 			/** 放在节点左右两侧：`rightward` 决定文字往哪边排，多行时整块垂直居中。 */
 			const besideSpot = (entry, rightward, lineCount, width, height, radius) => {
-				const edge = rightward ? entry.x + radius + 6 : entry.x - radius - 6
+				const edge = rightward ? entry.x + radius + 9 * unit : entry.x - radius - 9 * unit
 				const top = entry.y - height / 2
 				return {
 					anchor: rightward ? 'start' : 'end',
 					x: edge,
-					y: top + 9 + ((lineCount - 1) * 11) / 2,
+					y: top + 12 * unit,
 					box: { x1: rightward ? edge : edge - width, x2: rightward ? edge + width : edge, y1: top, y2: top + height },
 				}
 			}
 			/** 放在节点上方或下方，横向居中。 */
 			const stackedSpot = (entry, below, lineCount, width, height, radius) => {
-				const top = below ? entry.y + radius + 2 : entry.y - radius - 2 - height
+				const top = below ? entry.y + radius + 3 * unit : entry.y - radius - 3 * unit - height
 				return {
 					anchor: 'middle',
 					x: entry.x,
-					y: below ? top + 11 : top + 9 - (lineCount - 1) * 11,
+					y: top + 12 * unit,
 					box: { x1: entry.x - width / 2, x2: entry.x + width / 2, y1: top, y2: top + height },
 				}
 			}
 			for (const { entry, lines } of candidates) {
 				const path = entry.task.path
 				const radius = entry.radius * (0.7 + 0.3 * entry.opacity)
-				const width = Math.max(...lines.map((line) => line.length)) * 10 + 8
-				const height = lines.length * 11 + 2
+				const width = Math.max(...lines.map((line) => line.length)) * LABEL_FONT_SIZE * unit + 10 * unit
+				const height = lines.length * LABEL_LINE_HEIGHT * unit + 3 * unit
 				// 朝外：先顺着离中心更远的那个轴放，另一个方向作为备选。
 				const rightward = entry.x >= centre.x
 				const below = entry.y >= centre.y
-				const beside = () => besideSpot(entry, rightward, lines.length, width, height, radius)
-				const stacked = () => stackedSpot(entry, below, lines.length, width, height, radius)
+				const beside = (outward) => besideSpot(entry, outward, lines.length, width, height, radius)
+				const stacked = (downward) => stackedSpot(entry, downward, lines.length, width, height, radius)
 				const horizontalFirst = Math.abs(entry.x - centre.x) >= Math.abs(entry.y - centre.y)
-				const spots = horizontalFirst ? [beside(), stacked()] : [stacked(), beside()]
+				const spots = horizontalFirst
+					? [beside(rightward), stacked(below), beside(!rightward), stacked(!below)]
+					: [stacked(below), beside(rightward), stacked(!below), beside(!rightward)]
 				// 先找不压节点的位置；这个位置又和别的标签撞了就干脆不画。
-				const free = spots.find((spot) => !coversNode(spot.box, path))
+				const free = spots.find((spot) => insideBounds(spot.box) && !coversNode(spot.box, path))
 				if (free === undefined) {
 					// 两个方向都躲不开节点：保留标签但压暗，仍然不许压到已放好的标签。
-					const fallback = spots.find((spot) => !overlapsLabel(spot.box))
+					const fallback = spots.find((spot) => insideBounds(spot.box) && !overlapsLabel(spot.box))
 					if (fallback === undefined) continue
 					soft.add(path)
 					boxes.push(fallback.box)
@@ -2022,7 +3317,7 @@ window.__ModuleLoader__.load({
 
 		/** 看板视图。 */
 		function KanbanView(props) {
-			const { tasks, statuses, selectedPath, onOpen, onMove, movingPath } = props
+			const { tasks, statuses, selectedPath, onOpen, onMove, movingPath, sessions, sessionStatus, archivedIds } = props
 			const [overStatus, setOverStatus] = useState('')
 			const columns = (statuses ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 			return h('div', { className: 'tng-kanban' },
@@ -2047,21 +3342,25 @@ window.__ModuleLoader__.load({
 							h('span', { className: 'tng-count' }, `${items.length}`),
 						),
 						h('div', { className: 'tng-cards' },
-							items.map((task) => h('div', {
-								key: task.path,
-								className: 'tng-card',
-								'data-selected': task.path === selectedPath,
-								draggable: true,
-								onDragStart: (event) => event.dataTransfer.setData('text/plain', task.path),
-								onClick: () => onOpen(task.path),
-								style: movingPath === task.path ? { opacity: 0.5 } : undefined,
-							},
-								h('div', { className: 'tng-card-title' }, task.title),
-								h('div', { className: 'tng-card-meta' },
-									projectsOf(task).slice(0, 1).map((project) => h('span', { key: project }, `· ${project}`)),
-									task.scheduled !== undefined ? h('span', null, `计划 ${String(task.scheduled).slice(0, 10)}`) : null,
-								),
-							)),
+							items.map((task) => {
+								const glow = taskSessionGlowState(task, sessions, sessionStatus, archivedIds)
+								return h('div', {
+									key: task.path,
+									className: 'tng-card',
+									'data-selected': task.path === selectedPath,
+									'data-glow': glow === '' ? undefined : glow,
+									draggable: true,
+									onDragStart: (event) => event.dataTransfer.setData('text/plain', task.path),
+									onClick: () => onOpen(task.path),
+									style: movingPath === task.path ? { opacity: 0.5 } : undefined,
+								},
+									h('div', { className: 'tng-card-title' }, task.title),
+									h('div', { className: 'tng-card-meta' },
+										projectsOf(task).slice(0, 1).map((project) => h('span', { key: project }, `· ${project}`)),
+										task.scheduled !== undefined ? h('span', null, `计划 ${String(task.scheduled).slice(0, 10)}`) : null,
+									),
+								)
+							}),
 						),
 					)
 				}),
@@ -2161,7 +3460,7 @@ window.__ModuleLoader__.load({
 
 		/** 右侧详情栏：任务正文 + 关联会话。 */
 		function TaskDetail(props) {
-			const { taskPath, sessions, archivedIds, workspaces, vaultPath, version, onClose } = props
+			const { taskPath, sessions, sessionStatus, archivedIds, workspaces, vaultPath, version, onClose } = props
 			const [state, setState] = useState({ phase: 'loading', task: undefined, bound: [], error: '' })
 			const [busy, setBusy] = useState('')
 			const [toast, setToast] = useState('')
@@ -2189,12 +3488,15 @@ window.__ModuleLoader__.load({
 			const rows = (state.bound ?? []).map((id) => {
 				const summary = byId[id]
 				const archived = archivedSet.has(id)
+				const deleted = summary === undefined && !archived
+				const glow = archived || deleted ? '' : sessionGlowOfState(sessionStatusView(id, sessions, sessionStatus).state)
 				return {
 					id,
 					title: summary?.displayTitle ?? summary?.title ?? id,
 					cwd: summary?.cwd ?? '',
 					archived,
-					deleted: summary === undefined && !archived,
+					deleted,
+					glow,
 				}
 			})
 			const { visible: visibleRows, archived: hiddenRows } = partitionSessions(rows, showArchived)
@@ -2314,6 +3616,7 @@ window.__ModuleLoader__.load({
 							: visibleRows.map((row) => h('div', {
 								key: row.id,
 								className: 'tng-session',
+								'data-glow': row.glow === '' ? undefined : row.glow,
 								style: row.archived || row.deleted ? { opacity: 0.55, borderStyle: 'dashed' } : undefined,
 							},
 								h('div', {
@@ -2404,15 +3707,65 @@ window.__ModuleLoader__.load({
 			return absolute.slice(root.length + 1)
 		}
 
+		/**
+		 * 任务视图里的关联会话切换项：只列未归档且仍存在的绑定会话，
+		 * 当前会话排最前，其余按会话列表顺序排列。
+		 * @param boundIds - 任务绑定的会话 id（来自 /task 响应）。
+		 * @param currentSessionId - 当前会话 id。
+		 * @param sessions - useSessions 快照。
+		 * @param sessionStatus - useSessionStatus 状态表。
+		 * @param archivedIds - 归档会话 id。
+		 * @returns `{ id, title, state, color, statusText, current }[]`。
+		 */
+		function taskSessionSwitchRows(boundIds, currentSessionId, sessions, sessionStatus, archivedIds) {
+			const archived = new Set(archivedIds ?? [])
+			const ids = Array.isArray(boundIds) ? boundIds.map(String) : []
+			const byId = sessions?.byId ?? {}
+			const listed = Array.isArray(sessions?.ids) ? sessions.ids.map(String) : []
+			const recency = new Map(listed.map((id, index) => [id, index]))
+			const seen = new Set()
+			const rows = []
+			for (const id of ids) {
+				if (seen.has(id) || archived.has(id)) continue
+				const summary = byId[id]
+				if (id !== currentSessionId && summary === undefined) continue
+				seen.add(id)
+				const view = sessionStatusView(id, sessions, sessionStatus)
+				rows.push({
+					id,
+					title: summary?.displayTitle ?? summary?.title ?? id,
+					state: view.state,
+					color: sessionColorOfState(view.state),
+					statusText: sessionStatusText(view),
+					current: id === currentSessionId,
+				})
+			}
+			rows.sort((a, b) => {
+				if (a.current !== b.current) return a.current ? -1 : 1
+				const orderA = recency.get(a.id) ?? Number.MAX_SAFE_INTEGER
+				const orderB = recency.get(b.id) ?? Number.MAX_SAFE_INTEGER
+				return orderA - orderB
+			})
+			return rows
+		}
+
 		/** 会话视图：显示绑定到当前会话的任务，并可交给 DSH 原生预览打开文件。 */
 		function TaskView(props) {
 			const sessionId = props.sessionId
 			const [state, setState] = useState({ phase: 'loading', tasks: [], vaultPath: '', error: '' })
 			const [task, setTask] = useState(undefined)
+			const [boundSessionIds, setBoundSessionIds] = useState([])
 			const [toast, setToast] = useState('')
 			const [activePath, setActivePath] = useState('')
-			const cwd = typeof props.useSessions === 'function'
-				? props.useSessions((snapshot) => snapshot.byId?.[sessionId]?.cwd)
+			const sessions = typeof props.useSessions === 'function'
+				? props.useSessions((snapshot) => snapshot)
+				: undefined
+			const cwd = sessions?.byId?.[sessionId]?.cwd
+			const sessionStatus = typeof props.useSessionStatus === 'function'
+				? props.useSessionStatus((snapshot) => snapshot)
+				: undefined
+			const archivedIds = typeof props.useWorkspaces === 'function'
+				? props.useWorkspaces((snapshot) => snapshot.archivedSessionIds)
 				: undefined
 
 			const load = useCallback(async () => {
@@ -2432,13 +3785,17 @@ window.__ModuleLoader__.load({
 			useEffect(() => {
 				if (activePath === '') {
 					setTask(undefined)
+					setBoundSessionIds([])
 					return undefined
 				}
 				let cancelled = false
 				void (async () => {
 					try {
 						const detail = await apiGet(`/task?path=${encodeURIComponent(activePath)}`)
-						if (!cancelled) setTask(detail?.task)
+						if (!cancelled) {
+							setTask(detail?.task)
+							setBoundSessionIds(Array.isArray(detail?.sessions) ? detail.sessions.map(String) : [])
+						}
 					} catch (error) {
 						if (!cancelled) setToast(String(error?.message ?? error))
 					}
@@ -2468,6 +3825,7 @@ window.__ModuleLoader__.load({
 				)
 			}
 
+			const relatedSessions = taskSessionSwitchRows(boundSessionIds, sessionId, sessions, sessionStatus, archivedIds)
 			const relative = nativeRelativePath(cwd, state.vaultPath, task.path)
 			const obsidianHref = obsidianUri(state.vaultPath, task.path ?? activePath)
 			const projects = projectsOf(task)
@@ -2510,6 +3868,53 @@ window.__ModuleLoader__.load({
 						}, String(item.title ?? item.path).slice(0, 18))),
 					)
 					: null,
+				relatedSessions.length > 1
+					? h('div', {
+						className: 'tng-bar',
+						style: {
+							borderTop: state.tasks.length > 1 ? 'none' : undefined,
+							paddingTop: state.tasks.length > 1 ? 0 : undefined,
+						},
+					},
+						h('span', { className: 'tng-bar-title' }, `关联会话 ${relatedSessions.length}`),
+						relatedSessions.map((item) => h('button', {
+							key: item.id,
+							type: 'button',
+							className: 'tng-btn',
+							'aria-current': item.current ? 'true' : undefined,
+							style: {
+								maxWidth: '220px',
+								overflow: 'hidden',
+								textOverflow: 'ellipsis',
+								...(item.current ? {
+									borderColor: 'var(--dsw-alias-brand-primary)',
+									color: 'var(--dsw-alias-brand-primary)',
+								} : null),
+							},
+							title: item.current
+								? `当前会话：${item.title}（${item.statusText}）`
+								: `切换到关联会话：${item.title}（${item.statusText}）`,
+							onClick: () => {
+								if (item.current) return
+								if (typeof props.openSession === 'function') props.openSession(item.id)
+							},
+						},
+							h('span', {
+								'aria-hidden': true,
+								style: {
+									display: 'inline-block',
+									width: '6px',
+									height: '6px',
+									borderRadius: '50%',
+									marginRight: '5px',
+									background: item.color,
+									verticalAlign: 'middle',
+								},
+							}),
+							item.title,
+						)),
+					)
+					: null,
 				h('div', { className: 'tng-detail' },
 					h('h1', null, task.title),
 					h('dl', { className: 'tng-meta' },
@@ -2536,7 +3941,10 @@ window.__ModuleLoader__.load({
 		 * @param props - 显示开关、间距、诊断记录及关闭回调。
 		 */
 		function GraphSettings(props) {
-			const { showDone, setShowDone, showDeps, setShowDeps, showProjects, setShowProjects, showLegend, setShowLegend, spacing, changeSpacing, forkLog, onClose } = props
+			const {
+				showDone, setShowDone, showSessions, setShowSessions,
+				showLegend, setShowLegend, spacing, changeSpacing, forkLog, onClose,
+			} = props
 			return h('div', { className: 'tng-pane' },
 				h('div', { className: 'tng-pane-head' },
 					h('span', { className: 'tng-pane-title' }, '显示设置'),
@@ -2544,15 +3952,18 @@ window.__ModuleLoader__.load({
 				),
 				h('div', { className: 'tng-detail' },
 					h('div', { className: 'tng-section' },
-						h('div', { className: 'tng-section-title' }, '筛选'),
-						h('label', { className: 'tng-row' },
-							h('input', { type: 'checkbox', checked: showDone, onChange: (event) => setShowDone(event.target.checked) }), '含已完成',
+						h('div', { className: 'tng-section-title' }, '显示选项'),
+						h('label', {
+							className: 'tng-row',
+							title: '只影响关系图：关闭时关系图隐藏已完成任务；看板始终显示全部任务',
+						},
+							h('input', { type: 'checkbox', checked: showDone, onChange: (event) => setShowDone(event.target.checked) }), '关系图含已完成',
 						),
-						h('label', { className: 'tng-row' },
-							h('input', { type: 'checkbox', checked: showDeps, onChange: (event) => setShowDeps(event.target.checked) }), '依赖',
-						),
-						h('label', { className: 'tng-row' },
-							h('input', { type: 'checkbox', checked: showProjects, onChange: (event) => setShowProjects(event.target.checked) }), '项目',
+						h('label', {
+							className: 'tng-row',
+							title: '在关系图显示关联的 DSH 会话卫星及其连线；关闭后只保留任务节点',
+						},
+							h('input', { type: 'checkbox', checked: showSessions, onChange: (event) => setShowSessions(event.target.checked) }), '显示会话节点',
 						),
 					),
 					h('div', { className: 'tng-section' },
@@ -2594,12 +4005,11 @@ window.__ModuleLoader__.load({
 		/** Task Graph 主页面：关系图/看板 + 右侧详情栏。 */
 		function TaskGraphPage(props) {
 			const [state, setState] = useState({ phase: 'loading', data: undefined, error: '' })
-			const [tab, setTab] = useState('graph')
+			const [tab, setTab] = useState('kanban')
 			const [query, setQuery] = useState('')
-			const [showDone, setShowDone] = useState(false)
-			const [showDeps, setShowDeps] = useState(true)
-			const [showProjects, setShowProjects] = useState(true)
-			const [showLegend, setShowLegend] = useState(readShowLegend)
+			const [showDone, setShowDone] = useState(() => readStoredFlag(SHOW_DONE_KEY, false))
+			const [showSessions, setShowSessions] = useState(() => readStoredFlag(SHOW_SESSIONS_KEY, true))
+			const [showLegend, setShowLegend] = useState(() => readStoredFlag(LEGEND_KEY, true))
 			const [fitSignal, setFitSignal] = useState(0)
 			const [selectedPath, setSelectedPath] = useState('')
 			const [toast, setToast] = useState('')
@@ -2673,18 +4083,15 @@ window.__ModuleLoader__.load({
 			const data = state.data
 			const index = useMemo(() => buildIndex(data?.tasks ?? []), [data])
 			const statuses = data?.statuses ?? []
-			const filtered = useMemo(() => (data?.tasks ?? []).filter((task) => {
-				if (task.archived === true) return false
-				if (!showDone) {
-					const status = statuses.find((entry) => entry.value === task.status || entry.id === task.status)
-					if (status?.isCompleted === true) return false
-				}
-				if (query.trim() !== '') {
-					const needle = query.trim().toLowerCase()
-					if (!String(task.title ?? '').toLowerCase().includes(needle)) return false
-				}
-				return true
-			}), [data, showDone, query, statuses])
+			// 看板只应用标题搜索（含全部状态）；关系图再叠加「关系图含已完成」筛选。
+			const searchFiltered = useMemo(() => filterTasksByQuery(data?.tasks ?? [], query), [data, query])
+			const graphTasks = useMemo(
+				() => filterGraphTasks(searchFiltered, statuses, showDone),
+				[searchFiltered, statuses, showDone],
+			)
+			const graphSelectedPath = selectedPath !== '' && graphTasks.some((task) => task.path === selectedPath)
+				? selectedPath
+				: ''
 
 			const openTask = (path) => {
 				setSelectedPath(path)
@@ -2701,7 +4108,17 @@ window.__ModuleLoader__.load({
 			// 左下角说明：勾选状态跨刷新保留。
 			const changeShowLegend = (value) => {
 				setShowLegend(value)
-				writeShowLegend(value)
+				writeStoredFlag(LEGEND_KEY, value)
+			}
+
+			// 其余显示开关同样写入 localStorage，刷新后保留。
+			const changeShowDone = (value) => {
+				setShowDone(value)
+				writeStoredFlag(SHOW_DONE_KEY, value)
+			}
+			const changeShowSessions = (value) => {
+				setShowSessions(value)
+				writeStoredFlag(SHOW_SESSIONS_KEY, value)
 			}
 
 			// 诊断记录在设置侧栏打开时按需读取。
@@ -2784,38 +4201,48 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'tng-canvas' },
 						tab === 'graph'
 							? h(GraphView, {
-								tasks: filtered, statuses, index, selectedPath,
-								onSelect: openTask, showDeps, showProjects, showLegend, fitSignal, spacing,
+								tasks: graphTasks, statuses, index, selectedPath: graphSelectedPath,
+								onSelect: openTask, showSessions, showLegend, fitSignal, spacing,
 								sessions, sessionStatus: statusTable, archivedIds,
 								onOpenSession: props.openSession,
 							})
 							: h(KanbanView, {
-								tasks: filtered, statuses, selectedPath, onOpen: openTask, onMove: moveTask, movingPath,
+								tasks: searchFiltered, statuses, selectedPath, onOpen: openTask, onMove: moveTask, movingPath,
+								sessions, sessionStatus: statusTable, archivedIds,
 							}),
 					),
 					settingsOpen
 						? h(GraphSettings, {
-							showDone, setShowDone,
-							showDeps, setShowDeps,
-							showProjects, setShowProjects,
+							showDone, setShowDone: changeShowDone,
+							showSessions, setShowSessions: changeShowSessions,
 							showLegend, setShowLegend: changeShowLegend,
 							spacing, changeSpacing, forkLog,
 							onClose: () => setSettingsOpen(false),
 						})
-						: h(TaskDetail, {
-							taskPath: selectedPath,
-							sessions,
-							archivedIds,
-							workspaces: workspaceItems,
-							vaultPath: data?.vaultPath ?? '',
-							version: data?.generatedAt,
-							onClose: () => setSelectedPath(''),
-							openSession: props.openSession,
-							startTaskSession: props.startTaskSession,
-							bindSession: props.bindSession,
-							unbindSession: props.unbindSession,
-							restoreSession: props.restoreSession,
-						}),
+						: selectedPath !== ''
+							? h(TaskDetail, {
+								taskPath: selectedPath,
+								sessions,
+								sessionStatus: statusTable,
+								archivedIds,
+								workspaces: workspaceItems,
+								vaultPath: data?.vaultPath ?? '',
+								version: data?.generatedAt,
+								onClose: () => setSelectedPath(''),
+								openSession: props.openSession,
+								startTaskSession: props.startTaskSession,
+								bindSession: props.bindSession,
+								unbindSession: props.unbindSession,
+								restoreSession: props.restoreSession,
+							})
+							: h(GraphOverview, {
+								tasks: graphTasks,
+								statuses,
+								index,
+								showSessions,
+								archivedIds,
+								onSelect: openTask,
+							}),
 				),
 			)
 		}
@@ -2876,6 +4303,7 @@ window.__ModuleLoader__.load({
 						ctx.sidebarRight.openResource(fileAddress(sessionId, relativePath))
 					},
 					openGraph: () => { ctx.layout.selectPanel(PANEL_ID) },
+					openSession: (targetSessionId) => { ctx.uiWorkspace.openSession(targetSessionId) },
 				}),
 			}, TaskView))
 		}
@@ -2952,8 +4380,16 @@ window.__ModuleLoader__.load({
 			apply,
 			__internals: {
 				layoutGraph, labelLines, linkTarget, buildIndex, GraphView, separateNodes,
-				TaskView, nativeRelativePath, fileAddress, partitionSessions, resolveFocus, pushAway, stepSessions,
-				trimmedSegment, pushOffSegment, stripDatePrefix, spacingOf, statusTier, planLabels, fittedSpacing, obsidianUri, GraphSettings, fitViewTransform,
+				GraphOverview, TaskGraphPage, TaskView, nativeRelativePath, fileAddress, partitionSessions, resolveFocus,
+				pushAway, stepSessions, trimmedSegment, pushOffSegment, stripDatePrefix, spacingOf,
+				statusTier, statusColorOf, nodeRadius, summarizeTaskGraph, planLabels, fittedSpacing, obsidianUri,
+				GraphSettings, fitViewTransform, indexTasksBySession, sessionStatusView, sessionColorOfState,
+				mergeGraphLinks, buildScene3D, meshKindOfTier, createProjector3D, baseDistanceForScene,
+				copyCameraState, assignCameraState, sessionIdsOf, latestTaskSessionId, sessionGlowOfState,
+				taskSessionGlowState, KanbanView, taskNodeColor, rotate3, makeRotation,
+				filterTasksByQuery, filterGraphTasks, readStoredFlag, writeStoredFlag,
+				stepBaseDistance, syncVisualScene, stepVisualScene,
+				taskSessionSwitchRows,
 			},
 		}
 	},

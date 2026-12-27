@@ -134,7 +134,8 @@ export function apply(ctx, config = {}) {
   }, { prepend: true }), 'dsh-tasknotes-graph: task context injection')
   recordFork(state, { stage: 'inject-ready', detail: 'agent/pre-step 自动注入已注册' })
 
-  // 派发出的执行会话结束后，把任务状态写回（成功才写；失败保持原状，留给人工判断）。
+  // 派发出的执行会话结束后，仅当显式配置 taskStatusOnDone / taskStatusOnFailure 时才回写任务状态；
+  // 默认不自动完成（按 kcm-tasknotes，完成须由用户明确确认）。
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     if (event?.type !== 'turn/end') return
     const sessionId = String(session?.id ?? '')
@@ -142,7 +143,7 @@ export function apply(ctx, config = {}) {
     if (run === undefined) return
     state.dispatched.delete(sessionId)
     const failed = event.data?.reason?.kind === 'error'
-    const status = String(failed ? (config.taskStatusOnFailure ?? '') : (config.taskStatusOnDone ?? 'done'))
+    const status = String(failed ? (config.taskStatusOnFailure ?? '') : (config.taskStatusOnDone ?? ''))
     if (status === '') {
       recordFork(state, { stage: 'dispatch-status-skipped', sessionId, detail: run.taskPath })
       return
