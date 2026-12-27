@@ -135,7 +135,7 @@ export function apply(ctx, config = {}) {
   recordFork(state, { stage: 'inject-ready', detail: 'agent/pre-step 自动注入已注册' })
 
   // 派发出的执行会话结束后，仅当显式配置 taskStatusOnDone / taskStatusOnFailure 时才回写任务状态；
-  // 默认不自动完成（按 kcm-tasknotes，完成须由用户明确确认）。
+  // 默认不自动完成（任务完成须由用户明确确认）。
   ctx.effect(() => ctx.on('session/event', (session, event) => {
     if (event?.type !== 'turn/end') return
     const sessionId = String(session?.id ?? '')

@@ -10,7 +10,8 @@ import path from 'node:path'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const pluginDir = path.resolve(here, '..')
-const harnessRequire = createRequire('D:/repository/code/personal/deepseek-harness/packages/client/ui-primitives/package.json')
+const harnessRoot = process.env.DSH_HARNESS_ROOT ?? path.resolve(pluginDir, '../deepseek-harness')
+const harnessRequire = createRequire(path.join(harnessRoot, 'packages/client/ui-primitives/package.json'))
 const TOKEN = process.env.TN_TOKEN
 
 let failures = 0

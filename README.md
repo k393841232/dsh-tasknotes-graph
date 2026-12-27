@@ -135,6 +135,8 @@ Host 半部通过 `ctx.reflect.provide('tasknotes', …)` 暴露任务读写能�
 
 ```sh
 $env:TN_TOKEN='<token>'; node scripts/verify.mjs   # Host 路由 + 组件渲染的端到端检查
+
+客户端组件渲染部分需要同级的 `deepseek-harness` checkout（或用环境变量 `DSH_HARNESS_ROOT` 指定其路径）。
 ```
 
 
