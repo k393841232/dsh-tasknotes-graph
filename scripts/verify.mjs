@@ -138,7 +138,7 @@ const mockCtx = {
 const host = await import(pathToFileURL(path.join(pluginDir, 'index.js')).href)
 host.apply(mockCtx, { baseUrl: 'http://127.0.0.1:8080', token: TOKEN })
 
-check('routes registered', routes.size === 10, `${routes.size} routes`)
+check('routes registered', routes.size === 11, `${routes.size} routes`)
 
 const settle = (ms = 220) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
@@ -193,6 +193,41 @@ const callRoute = async (routeKey, { url, body } = {}) => {
 	const payload = await response.json()
 	return { status: response.status, payload }
 }
+
+const winObsidian = host.obsidianLaunchSpec('obsidian://open?vault=Test&file=Tasks%2Fdemo', 'win32')
+const macObsidian = host.obsidianLaunchSpec('obsidian://open?vault=Test&file=Tasks%2Fdemo', 'darwin')
+const linuxObsidian = host.obsidianLaunchSpec('obsidian://open?vault=Test&file=Tasks%2Fdemo', 'linux')
+check('obsidian launch spec picks platform protocol handler',
+	winObsidian.command === 'rundll32.exe'
+		&& winObsidian.args.length === 2 && winObsidian.args[0] === 'url.dll,FileProtocolHandler'
+		&& winObsidian.args[1].startsWith('obsidian://')
+		&& macObsidian.command === 'open' && linuxObsidian.command === 'xdg-open',
+	JSON.stringify({ win: winObsidian, mac: macObsidian, linux: linuxObsidian }))
+
+const launched = []
+await host.openObsidianUri('obsidian://open?vault=Test&file=Tasks%2Fdemo', 'linux', async (command, args) => {
+	launched.push({ command, args })
+})
+check('obsidian opener delegates to system launcher',
+	launched.length === 1 && launched[0].command === 'xdg-open'
+		&& launched[0].args[0].startsWith('obsidian://open?'),
+	JSON.stringify(launched))
+
+let unsafeObsidianError = ''
+try {
+	host.obsidianLaunchSpec('https://example.com/obsidian', 'linux')
+} catch (error) {
+	unsafeObsidianError = String(error?.message ?? error)
+}
+check('obsidian launcher rejects non-obsidian URI',
+	unsafeObsidianError.includes('obsidian://'), unsafeObsidianError || 'no error raised')
+
+const rejectedObsidian = await callRoute('/api/tasknotes-graph/open-obsidian POST', {
+	body: { uri: 'file:///C:/Windows/System32/calc.exe' },
+})
+check('open-obsidian route rejects non-obsidian URI',
+	rejectedObsidian.payload.ok === false && String(rejectedObsidian.payload.error ?? '').includes('obsidian://'),
+	JSON.stringify(rejectedObsidian.payload))
 
 const state = await callRoute('/api/tasknotes-graph/state GET')
 check('state ok', state.payload.ok === true, JSON.stringify(state.payload).slice(0, 120))
@@ -853,6 +888,10 @@ check('client registers module', registration?.id === 'dsh-tasknotes-graph', reg
 check('client marks Task Graph-created sessions as new when binding',
 	source.includes("apiPost('/bind', { path: task.path, sessionId, newSession: true })"),
 	'bind call includes newSession flag')
+check('client opens Obsidian through the host route',
+	source.includes("apiPost('/open-obsidian', { uri })")
+		&& (source.match(/await openObsidianExternal\(/g) ?? []).length === 2,
+	'both task detail and task tab use host opener')
 
 const React = harnessRequire('react')
 const { renderToStaticMarkup } = harnessRequire('react-dom/server')
@@ -1549,14 +1588,14 @@ if (typeof internals.taskSessionSwitchRows === 'function') {
 	)
 	check('task view session switcher filters and orders related sessions',
 		rows.map((row) => row.id).join(',') === 's-current,s-old,s-other'
-			&& rows[0].current === true && rows[0].state === 'running' && rows[0].color === '#60a5fa'
-			&& rows[1].state === 'done' && rows[1].color === '#4ade80'
-			&& rows[2].state === 'idle' && rows[2].title === '另一会话',
+			&& rows[0].current === true && rows[0].canUnbind === false && rows[0].state === 'running' && rows[0].color === '#60a5fa'
+			&& rows[1].state === 'done' && rows[1].color === '#4ade80' && rows[1].canUnbind === true
+			&& rows[2].state === 'idle' && rows[2].title === '另一会话' && rows[2].canUnbind === true,
 		rows.map((row) => `${row.id}:${row.state}`).join(','))
 	const fallback = internals.taskSessionSwitchRows(['missing-current'], 'missing-current', { ids: [], byId: {} }, new Map(), [])
 	check('task view session switcher keeps current missing session as fallback',
 		fallback.length === 1 && fallback[0].id === 'missing-current'
-			&& fallback[0].title === 'missing-current' && fallback[0].current === true,
+			&& fallback[0].title === 'missing-current' && fallback[0].current === true && fallback[0].canUnbind === false,
 		JSON.stringify(fallback))
 }
 
@@ -1570,7 +1609,17 @@ if (typeof internals.TaskView === 'function') {
 	check('task view renders loading state', html.includes('正在查找'), html.slice(0, 80))
 }
 
+if (typeof internals.requestGraphTask === 'function' && typeof internals.takePendingGraphTask === 'function') {
+	internals.requestGraphTask('Tasks/focus.md')
+	const pending = internals.takePendingGraphTask()
+	check('graph task request is consumed once',
+		pending === 'Tasks/focus.md' && internals.takePendingGraphTask() === '',
+		`${pending} -> ${internals.takePendingGraphTask()}`)
+}
+
 const components = new Map()
+const componentSpecs = new Map()
+let selectedPanel = ''
 const clientCtx = {
 	effect(fn) { fn(); return { dispose: async () => {} } },
 	slots: {
@@ -1579,13 +1628,14 @@ const clientCtx = {
 			return () => { if (typeof effect === 'function') effect() }
 		},
 		register(spec, component) {
+			componentSpecs.set(`${spec.name}:${spec.key ?? spec.id ?? ''}`, spec)
 			components.set(`${spec.name}:${spec.key ?? spec.id ?? ''}`, component)
 			return () => {}
 		},
 	},
 	sidebarRightTabs: { register: () => () => {} },
 	sidebarRight: { openTab() {}, openResource() {}, mounted: { getSnapshot: () => undefined } },
-	layout: { selectPanel() {} },
+	layout: { selectPanel(id) { selectedPanel = id } },
 	uiWorkspace: { openSession() {}, startSession() {} },
 	sessions: { list: { getSnapshot: () => ({ ids: [], byId: {} }), subscribe: () => () => {} } },
 	workspaces: { list: { getSnapshot: () => ({ items: [] }) }, create: async () => ({ workspaceId: 'w1' }) },
@@ -1594,6 +1644,14 @@ const clientCtx = {
 try {
 	plugin.apply(clientCtx)
 	check('client apply ran', components.size >= 2, [...components.keys()].join(','))
+	const taskViewSpec = componentSpecs.get('conversation.view:tasknotes-task')
+	const taskViewInjected = typeof taskViewSpec?.inject === 'function' ? taskViewSpec.inject('verify-session') : undefined
+	check('task view injects session unbind action', typeof taskViewInjected?.unbindSession === 'function',
+		Object.keys(taskViewInjected ?? {}).join(','))
+	taskViewInjected?.openGraph?.('Tasks/focus.md')
+	check('task view opens graph with task selected',
+		selectedPanel === 'taskgraph' && internals.takePendingGraphTask() === 'Tasks/focus.md',
+		`${selectedPanel}/${internals.takePendingGraphTask()}`)
 } catch (error) {
 	check('client apply ran', false, String(error))
 }

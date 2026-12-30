@@ -50,6 +50,31 @@ window.__ModuleLoader__.load({
 			failed: '#fb7185',
 			idle: '#6b7c99',
 		}
+
+		/** 会话「任务」页签请求在 Task Graph 中选中的任务路径，由关系图面板消费。 */
+		let pendingGraphTaskPath = ''
+		/** 已挂载的 Task Graph 页面监听器。 */
+		const graphTaskOpenListeners = new Set()
+
+		/**
+		 * 请求打开 Task Graph 并选中指定任务。
+		 * @param taskPath - 任务文件相对路径。
+		 */
+		function requestGraphTask(taskPath) {
+			pendingGraphTaskPath = String(taskPath ?? '')
+			for (const listener of [...graphTaskOpenListeners]) listener()
+		}
+
+		/**
+		 * 消费并清空待处理的任务选择请求。
+		 * @returns 任务路径；没有请求时为空串。
+		 */
+		function takePendingGraphTask() {
+			const path = pendingGraphTaskPath
+			pendingGraphTaskPath = ''
+			return path
+		}
+
 		/* ------------------------------------------------------------------ */
 		/* 样式                                                                */
 		/* ------------------------------------------------------------------ */
@@ -64,8 +89,13 @@ window.__ModuleLoader__.load({
 .tng-btn { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); border-radius: 6px; padding: 3px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; text-decoration: none; }
 .tng-btn:hover { background: var(--dsw-alias-bg-layer-2); }
 .tng-btn:disabled { opacity: .5; cursor: default; }
+.tng-btn-danger { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+.tng-btn-danger:hover { background: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-bg-base); }
+.tng-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); font-size: 12px; flex: 0 0 auto; }
+.tng-confirm-text { flex: 1 1 280px; min-width: 0; line-height: 1.5; }
 .tng-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; border: none; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 15px; line-height: 1; }
 .tng-icon-btn:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.tng-icon-btn:disabled { opacity: .5; cursor: default; }
 .tng-main { flex: 1 1 auto; min-height: 0; display: flex; }
 .tng-canvas { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .tng-pane { flex: 0 0 400px; width: 400px; max-width: 46%; min-height: 0; border-left: 1px solid var(--dsw-alias-border-l1); display: flex; flex-direction: column; background: var(--dsw-alias-bg-layer-1); }
@@ -2545,7 +2575,7 @@ window.__ModuleLoader__.load({
 			const {
 				scene, statuses, sessions, sessionStatus, focus, focusTarget,
 				hovered, setHovered, selectedPath, onSelect, onOpenSession,
-				pulsingTasks, parentOf, showLegend, fitSignal, size,
+				pulsingTasks, parentOf, showLegend, fitSignal, focusSignal, size,
 			} = props
 			const canvasRef = useRef(null)
 			const legendRef = useRef(null)
@@ -2763,6 +2793,12 @@ window.__ModuleLoader__.load({
 				desired.zoom = FOCUS_CAMERA_ZOOM
 			}
 
+			// 从任务页签跳转（或其它程序化选择）时，也触发与点击节点一致的聚焦拉近。
+			useEffect(() => {
+				if (selectedPath === '' || !(focusSignal > 0)) return
+				focusOnTask(selectedPath)
+			}, [selectedPath, focusSignal])
+
 			const taskButtons = [...scene.nodes.values()].map((node) => h('button', {
 				key: `t:${node.path}`,
 				type: 'button',
@@ -2847,7 +2883,7 @@ window.__ModuleLoader__.load({
 		function GraphView(props) {
 			const {
 				tasks, statuses, index, selectedPath, onSelect, showLegend, fitSignal,
-				sessions, sessionStatus, archivedIds, onOpenSession, showSessions = true,
+				focusSignal, sessions, sessionStatus, archivedIds, onOpenSession, showSessions = true,
 			} = props
 			const spacing = spacingOf(props.spacing)
 			const wrapRef = useRef(null)
@@ -2972,6 +3008,7 @@ window.__ModuleLoader__.load({
 						parentOf: graph.parentOf,
 						showLegend,
 						fitSignal,
+						focusSignal,
 						size,
 					}),
 			)
@@ -3458,6 +3495,15 @@ window.__ModuleLoader__.load({
 			return `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodedFile}`
 		}
 
+		/**
+		 * 通过 Host 调起系统 Obsidian 协议处理器，避开桌面版 DSH 对 obsidian: 导航的拦截。
+		 * @param uri - obsidian:// URI。
+		 * @returns 请求完成后的 Promise。
+		 */
+		async function openObsidianExternal(uri) {
+			await apiPost('/open-obsidian', { uri })
+		}
+
 		/** 右侧详情栏：任务正文 + 关联会话。 */
 		function TaskDetail(props) {
 			const { taskPath, sessions, sessionStatus, archivedIds, workspaces, vaultPath, version, onClose } = props
@@ -3555,11 +3601,14 @@ window.__ModuleLoader__.load({
 					h('span', { className: 'tng-pane-title' }, '任务详情'),
 					obsidianHref === undefined
 						? null
-						: h('a', {
-							className: 'tng-btn',
-							href: obsidianHref,
+						: h('button', {
+							type: 'button', className: 'tng-btn', disabled: busy !== '',
 							title: '在 Obsidian 中打开原文件',
-						}, '在 Obsidian 打开'),
+							onClick: () => void run('obsidian', async () => {
+								await openObsidianExternal(obsidianHref)
+								return ''
+							}),
+						}, busy === 'obsidian' ? '打开中…' : '在 Obsidian 打开'),
 					h('button', { type: 'button', className: 'tng-icon-btn', title: '关闭', onClick: onClose }, '×'),
 				),
 				toast === '' ? null : h('div', { className: 'tng-toast', role: 'status' }, toast),
@@ -3715,7 +3764,7 @@ window.__ModuleLoader__.load({
 		 * @param sessions - useSessions 快照。
 		 * @param sessionStatus - useSessionStatus 状态表。
 		 * @param archivedIds - 归档会话 id。
-		 * @returns `{ id, title, state, color, statusText, current }[]`。
+		 * @returns `{ id, title, state, color, statusText, current, canUnbind }[]`。
 		 */
 		function taskSessionSwitchRows(boundIds, currentSessionId, sessions, sessionStatus, archivedIds) {
 			const archived = new Set(archivedIds ?? [])
@@ -3738,6 +3787,7 @@ window.__ModuleLoader__.load({
 					color: sessionColorOfState(view.state),
 					statusText: sessionStatusText(view),
 					current: id === currentSessionId,
+					canUnbind: id !== currentSessionId,
 				})
 			}
 			rows.sort((a, b) => {
@@ -3757,6 +3807,8 @@ window.__ModuleLoader__.load({
 			const [boundSessionIds, setBoundSessionIds] = useState([])
 			const [toast, setToast] = useState('')
 			const [activePath, setActivePath] = useState('')
+			const [confirming, setConfirming] = useState(null)
+			const [busy, setBusy] = useState('')
 			const sessions = typeof props.useSessions === 'function'
 				? props.useSessions((snapshot) => snapshot)
 				: undefined
@@ -3781,6 +3833,7 @@ window.__ModuleLoader__.load({
 			}, [sessionId])
 
 			useEffect(() => { setToast(''); void load() }, [load])
+			useEffect(() => { setConfirming(null) }, [activePath])
 
 			useEffect(() => {
 				if (activePath === '') {
@@ -3830,17 +3883,64 @@ window.__ModuleLoader__.load({
 			const obsidianHref = obsidianUri(state.vaultPath, task.path ?? activePath)
 			const projects = projectsOf(task)
 			const dependencies = blockedByOf(task)
+			const unbindAvailable = typeof props.unbindSession === 'function'
+			const pending = confirming !== null && confirming.taskPath === task.path ? confirming : null
+			const confirmation = pending === null
+				? ''
+				: pending.kind === 'task'
+					? `解除当前会话与任务「${String(task.title ?? task.path)}」的绑定？`
+					: `解除会话「${pending.title}」与该任务的绑定？`
+			const runUnbind = async () => {
+				if (pending === null || busy !== '' || !unbindAvailable) return
+				setBusy('unbind')
+				setToast('')
+				try {
+					const result = await props.unbindSession(task.path, pending.kind === 'task' ? sessionId : pending.sessionId)
+					if (pending.kind === 'task') {
+						setConfirming(null)
+						await load()
+						setToast('已解除任务绑定')
+					} else {
+						const persisted = Array.isArray(result?.sessions) ? result.sessions.map(String) : undefined
+						if (persisted === undefined) {
+							const detail = await apiGet(`/task?path=${encodeURIComponent(task.path)}`)
+							if (detail?.task !== undefined) setTask(detail.task)
+							setBoundSessionIds(Array.isArray(detail?.sessions) ? detail.sessions.map(String) : [])
+						} else {
+							setBoundSessionIds(persisted)
+						}
+						setConfirming(null)
+						setToast('已解除会话绑定')
+					}
+				} catch (error) {
+					setToast(String(error?.message ?? error))
+				} finally {
+					setBusy('')
+				}
+			}
+			const runOpenObsidian = async () => {
+				if (obsidianHref === undefined || busy !== '') return
+				setBusy('obsidian')
+				setToast('')
+				try {
+					await openObsidianExternal(obsidianHref)
+				} catch (error) {
+					setToast(String(error?.message ?? error))
+				} finally {
+					setBusy('')
+				}
+			}
 
 			return h('div', { className: 'tng-page' },
 				h('div', { className: 'tng-bar' },
 					h('span', { className: 'tng-bar-title' }, '关联任务'),
 					obsidianHref === undefined
 						? null
-						: h('a', {
-							className: 'tng-btn',
-							href: obsidianHref,
+						: h('button', {
+							type: 'button', className: 'tng-btn', disabled: busy !== '',
 							title: '在 Obsidian 中打开原文件',
-						}, '在 Obsidian 打开'),
+							onClick: () => { void runOpenObsidian() },
+						}, busy === 'obsidian' ? '打开中…' : '在 Obsidian 打开'),
 					h('button', {
 						type: 'button',
 						className: 'tng-btn',
@@ -3850,9 +3950,31 @@ window.__ModuleLoader__.load({
 							: '在右侧栏用 DSH 原生文件预览打开任务 md',
 						onClick: () => { if (relative !== undefined) props.openNative(relative) },
 					}, '原生预览'),
-					h('button', { type: 'button', className: 'tng-btn', onClick: () => props.openGraph() }, 'Task Graph'),
+					h('button', { type: 'button', className: 'tng-btn', onClick: () => props.openGraph(task.path) }, 'Task Graph'),
+					h('button', {
+						type: 'button',
+						className: 'tng-btn',
+						disabled: busy !== '' || !unbindAvailable,
+						title: '解除当前会话与这个任务的绑定',
+						onClick: () => setConfirming({ kind: 'task', taskPath: task.path }),
+					}, '解除任务绑定'),
 				),
 				toast === '' ? null : h('div', { className: 'tng-toast', role: 'status' }, toast),
+				confirmation === ''
+					? null
+					: h('div', { className: 'tng-confirm', role: 'alertdialog', 'aria-label': '确认解除绑定' },
+						h('span', { className: 'tng-confirm-text' }, confirmation),
+						h('button', {
+							type: 'button', className: 'tng-btn tng-btn-danger',
+							disabled: busy !== '' || !unbindAvailable,
+							onClick: () => { void runUnbind() },
+						}, busy === 'unbind' ? '解除中…' : '确认解除'),
+						h('button', {
+							type: 'button', className: 'tng-btn',
+							disabled: busy !== '',
+							onClick: () => setConfirming(null),
+						}, '取消'),
+					),
 				state.tasks.length > 1
 					? h('div', { className: 'tng-bar', style: { borderTop: 'none', paddingTop: 0 } },
 						h('span', { className: 'tng-bar-title' }, `关联任务 ${state.tasks.length}`),
@@ -3877,41 +3999,61 @@ window.__ModuleLoader__.load({
 						},
 					},
 						h('span', { className: 'tng-bar-title' }, `关联会话 ${relatedSessions.length}`),
-						relatedSessions.map((item) => h('button', {
+						relatedSessions.map((item) => h('span', {
 							key: item.id,
-							type: 'button',
-							className: 'tng-btn',
-							'aria-current': item.current ? 'true' : undefined,
-							style: {
-								maxWidth: '220px',
-								overflow: 'hidden',
-								textOverflow: 'ellipsis',
-								...(item.current ? {
-									borderColor: 'var(--dsw-alias-brand-primary)',
-									color: 'var(--dsw-alias-brand-primary)',
-								} : null),
-							},
-							title: item.current
-								? `当前会话：${item.title}（${item.statusText}）`
-								: `切换到关联会话：${item.title}（${item.statusText}）`,
-							onClick: () => {
-								if (item.current) return
-								if (typeof props.openSession === 'function') props.openSession(item.id)
-							},
+							className: 'tng-session-switch',
+							style: { display: 'inline-flex', alignItems: 'center', gap: '2px', maxWidth: '100%' },
 						},
-							h('span', {
-								'aria-hidden': true,
+							h('button', {
+								type: 'button',
+								className: 'tng-btn',
+								'aria-current': item.current ? 'true' : undefined,
 								style: {
-									display: 'inline-block',
-									width: '6px',
-									height: '6px',
-									borderRadius: '50%',
-									marginRight: '5px',
-									background: item.color,
-									verticalAlign: 'middle',
+									maxWidth: '220px',
+									overflow: 'hidden',
+									textOverflow: 'ellipsis',
+									...(item.current ? {
+										borderColor: 'var(--dsw-alias-brand-primary)',
+										color: 'var(--dsw-alias-brand-primary)',
+									} : null),
 								},
-							}),
-							item.title,
+								title: item.current
+									? `当前会话：${item.title}（${item.statusText}）`
+									: `切换到关联会话：${item.title}（${item.statusText}）`,
+								onClick: () => {
+									if (item.current) return
+									if (typeof props.openSession === 'function') props.openSession(item.id)
+								},
+							},
+								h('span', {
+									'aria-hidden': true,
+									style: {
+										display: 'inline-block',
+										width: '6px',
+										height: '6px',
+										borderRadius: '50%',
+										marginRight: '5px',
+										background: item.color,
+										verticalAlign: 'middle',
+									},
+								}),
+								item.title,
+							),
+							item.canUnbind && item.id !== sessionId
+								? h('button', {
+									type: 'button',
+									className: 'tng-icon-btn',
+									disabled: busy !== '' || !unbindAvailable,
+									title: `解除会话「${item.title}」与该任务的绑定`,
+									'aria-label': `解除会话「${item.title}」与该任务的绑定`,
+									onClick: () => setConfirming({
+										kind: 'session',
+										taskPath: task.path,
+										sessionId: item.id,
+										title: item.title,
+									}),
+								}, '×')
+								: null,
 						)),
 					)
 					: null,
@@ -4011,6 +4153,7 @@ window.__ModuleLoader__.load({
 			const [showSessions, setShowSessions] = useState(() => readStoredFlag(SHOW_SESSIONS_KEY, true))
 			const [showLegend, setShowLegend] = useState(() => readStoredFlag(LEGEND_KEY, true))
 			const [fitSignal, setFitSignal] = useState(0)
+			const [focusSignal, setFocusSignal] = useState(0)
 			const [selectedPath, setSelectedPath] = useState('')
 			const [toast, setToast] = useState('')
 			const [movingPath, setMovingPath] = useState('')
@@ -4045,6 +4188,22 @@ window.__ModuleLoader__.load({
 			}, [])
 
 			useEffect(() => { void load() }, [load])
+
+			// 会话「任务」页签的 Task Graph 跳转：切到关系图并选中请求的任务。
+			useEffect(() => {
+				const consume = () => {
+					const path = takePendingGraphTask()
+					if (path === '') return
+					setTab('graph')
+					setQuery('')
+					setSelectedPath(path)
+					setFocusSignal((value) => value + 1)
+					setSettingsOpen(false)
+				}
+				graphTaskOpenListeners.add(consume)
+				consume()
+				return () => { graphTaskOpenListeners.delete(consume) }
+			}, [])
 
 			// 实时更新：Host 侧监听 vault 里的 .md 变更并推进 revision，
 			// 这里只轮询版本号，变了才拉快照；页面不可见时跳过，重新可见时立刻对齐。
@@ -4092,6 +4251,15 @@ window.__ModuleLoader__.load({
 			const graphSelectedPath = selectedPath !== '' && graphTasks.some((task) => task.path === selectedPath)
 				? selectedPath
 				: ''
+
+			// 选中的是已完成任务而「关系图含已完成」关闭时，临时打开该开关以显示选中节点。
+			useEffect(() => {
+				if (selectedPath === '' || data === undefined || graphSelectedPath !== '') return
+				const selected = searchFiltered.find((task) => task.path === selectedPath)
+				if (selected !== undefined && showDone !== true && statusTier(selected, statuses) === TIER_DONE) {
+					setShowDone(true)
+				}
+			}, [selectedPath, data, graphSelectedPath, searchFiltered, statuses, showDone])
 
 			const openTask = (path) => {
 				setSelectedPath(path)
@@ -4201,7 +4369,7 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'tng-canvas' },
 						tab === 'graph'
 							? h(GraphView, {
-								tasks: graphTasks, statuses, index, selectedPath: graphSelectedPath,
+								tasks: graphTasks, statuses, index, selectedPath: graphSelectedPath, focusSignal,
 								onSelect: openTask, showSessions, showLegend, fitSignal, spacing,
 								sessions, sessionStatus: statusTable, archivedIds,
 								onOpenSession: props.openSession,
@@ -4302,8 +4470,12 @@ window.__ModuleLoader__.load({
 					openNative: (relativePath) => {
 						ctx.sidebarRight.openResource(fileAddress(sessionId, relativePath))
 					},
-					openGraph: () => { ctx.layout.selectPanel(PANEL_ID) },
+					openGraph: (taskPath) => {
+						if (typeof taskPath === 'string' && taskPath !== '') requestGraphTask(taskPath)
+						ctx.layout.selectPanel(PANEL_ID)
+					},
 					openSession: (targetSessionId) => { ctx.uiWorkspace.openSession(targetSessionId) },
+					unbindSession: (taskPath, targetSessionId) => unbindSession(taskPath, targetSessionId),
 				}),
 			}, TaskView))
 		}
@@ -4389,7 +4561,7 @@ window.__ModuleLoader__.load({
 				taskSessionGlowState, KanbanView, taskNodeColor, rotate3, makeRotation,
 				filterTasksByQuery, filterGraphTasks, readStoredFlag, writeStoredFlag,
 				stepBaseDistance, syncVisualScene, stepVisualScene,
-				taskSessionSwitchRows,
+				taskSessionSwitchRows, requestGraphTask, takePendingGraphTask,
 			},
 		}
 	},

@@ -10,6 +10,7 @@
 
 import { watch } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
 
 /** 浏览器半部调用的路由前缀。 */
 const PREFIX = '/api/tasknotes-graph'
@@ -82,6 +83,7 @@ export function apply(ctx, config = {}) {
     { path: `${PREFIX}/status`, methods: ['POST'], handler: (request) => handleStatus(state, ctx, config, baseUrl, request) },
     { path: `${PREFIX}/create`, methods: ['POST'], handler: (request) => handleCreate(state, ctx, config, baseUrl, request) },
     { path: `${PREFIX}/bind`, methods: ['POST'], handler: (request) => handleBind(state, ctx, config, baseUrl, request) },
+    { path: `${PREFIX}/open-obsidian`, methods: ['POST'], handler: (request) => handleOpenObsidian(request) },
   ]
 
   ctx.effect(() => {
@@ -1415,6 +1417,81 @@ async function handleCreate(state, ctx, config, baseUrl, request) {
   })
   state.cache = { at: 0, value: undefined }
   return json({ ok: true, value: { task } })
+}
+
+/**
+ * 校验 obsidian URI 并生成各平台的系统启动命令。
+ * 桌面版 DSH 的 Electron 导航层只放行 http(s)，所以必须由 Host 调起系统协议处理器。
+ * @param uri - 要打开的 obsidian:// URI。
+ * @param platform - Node 的 process.platform。
+ * @returns `{ command, args }`。
+ */
+export function obsidianLaunchSpec(uri, platform = process.platform) {
+  if (typeof uri !== 'string' || !uri.startsWith('obsidian://')) {
+    throw new Error('只允许打开 obsidian:// 链接')
+  }
+  let parsed
+  try {
+    parsed = new URL(uri)
+  } catch {
+    throw new Error('Obsidian 链接格式不正确')
+  }
+  if (parsed.protocol !== 'obsidian:' || parsed.hostname === '') {
+    throw new Error('只允许打开 obsidian:// 链接')
+  }
+  const href = parsed.href
+  if (href.length > 8192) throw new Error('Obsidian 链接过长')
+  if (platform === 'win32') {
+    return { command: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', href] }
+  }
+  if (platform === 'darwin') return { command: 'open', args: [href] }
+  return { command: 'xdg-open', args: [href] }
+}
+
+/**
+ * 以 detached 子进程启动一个外部程序，只等待进程创建成功。
+ * @param command - 可执行文件。
+ * @param args - 参数。
+ * @returns 进程创建成功后 resolve。
+ */
+function spawnDetached(command, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true })
+    child.once('error', reject)
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
+/**
+ * 通过系统协议处理器打开 Obsidian URI。
+ * @param uri - 要打开的 obsidian:// URI。
+ * @param platform - Node 的 process.platform。
+ * @param launch - 启动器（测试注入用）。
+ * @returns 进程创建成功后 resolve。
+ */
+export async function openObsidianUri(uri, platform = process.platform, launch = spawnDetached) {
+  const spec = obsidianLaunchSpec(uri, platform)
+  await launch(spec.command, spec.args)
+}
+
+/**
+ * 打开系统的 Obsidian 协议处理器。
+ * @param request - `{ uri: string }`。
+ * @returns `{ opened: true }` 或错误。
+ */
+async function handleOpenObsidian(request) {
+  const body = await readJson(request)
+  const uri = typeof body?.uri === 'string' ? body.uri : ''
+  if (uri === '') return json({ ok: false, error: 'obsidian-uri-required' })
+  try {
+    await openObsidianUri(uri)
+    return json({ ok: true, value: { opened: true } })
+  } catch (error) {
+    return json({ ok: false, error: `打开 Obsidian 失败：${describe(error)}` })
+  }
 }
 
 /**
