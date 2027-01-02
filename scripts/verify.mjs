@@ -43,9 +43,13 @@ const fakeTools = {
 	},
 }
 /** 假工作区注册表。 */
+const workspaceDirs = new Map([
+	['env-vault', 'D:\\Document\\Obsidian'],
+	['env-other', 'D:\\repo\\demo'],
+])
 const workspaces = [
-	{ id: 'ws-vault', path: 'D:\\Document\\Obsidian' },
-	{ id: 'ws-other', path: 'D:\\repo\\demo' },
+	{ id: 'ws-vault', defaultEnvironmentId: 'env-vault' },
+	{ id: 'ws-other', defaultEnvironmentId: 'env-other' },
 ]
 
 const mockCtx = {
@@ -107,6 +111,7 @@ const mockCtx = {
 			return {
 				list: () => workspaces,
 				get: (id) => workspaces.find((workspace) => workspace.id === id),
+				environments: { mainDirectory: (id) => workspaceDirs.get(id) ?? '' },
 			}
 		}
 		return undefined
@@ -139,6 +144,10 @@ const host = await import(pathToFileURL(path.join(pluginDir, 'index.js')).href)
 host.apply(mockCtx, { baseUrl: 'http://127.0.0.1:8080', token: TOKEN })
 
 check('routes registered', routes.size === 11, `${routes.size} routes`)
+check('workspace path resolves from environment when entity has no path',
+	host.workspacePathOf(mockCtx.get('workspaceRegistry'), workspaces[0]) === 'D:\\Document\\Obsidian'
+		&& host.workspacePathOf({}, { path: 'D:\\direct' }) === 'D:\\direct',
+	`${host.workspacePathOf(mockCtx.get('workspaceRegistry'), workspaces[0])}`)
 
 const settle = (ms = 220) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
@@ -949,6 +958,22 @@ if (typeof internals.filterTasksByQuery === 'function') {
 		kanbanTasks.length === 3 && graphHidden.map((task) => task.path).join(',') === 'Tasks/A.md'
 			&& graphShown.length === 3,
 		`kanban=${kanbanTasks.length}, graph off=${graphHidden.length}, graph on=${graphShown.length}`)
+	if (typeof internals.tasksConnectedTo === 'function' && typeof internals.buildIndex === 'function') {
+		const linkedTasks = [
+			{ path: 'Tasks/A.md', title: '已完成焦点', status: 'done', blockedBy: ['Tasks/B.md'] },
+			{ path: 'Tasks/B.md', title: '关联进行中', status: 'in-progress', projects: ['[[Tasks/C]]'] },
+			{ path: 'Tasks/C.md', title: '间接关联完成', status: 'done' },
+			{ path: 'Tasks/D.md', title: '无关进行中', status: 'in-progress' },
+		]
+		const linkedIndex = internals.buildIndex(linkedTasks)
+		const connected = internals.tasksConnectedTo(linkedTasks, linkedIndex, 'Tasks/A.md')
+		check('completed focus expands only the connected subgraph',
+			connected.map((task) => task.path).join(',') === 'Tasks/A.md,Tasks/B.md,Tasks/C.md',
+			connected.map((task) => task.path).join(','))
+		check('completed focus ignores missing focus paths',
+			internals.tasksConnectedTo(linkedTasks, linkedIndex, 'Tasks/missing.md').length === 0,
+			'expected empty result')
+	}
 }
 
 if (typeof internals.readStoredFlag === 'function') {

@@ -589,6 +589,49 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * 取包含指定任务的关联子图：按项目/子任务与阻塞依赖双向连通，保留与焦点任务有关的部分。
+		 * @param tasks - 参与筛选的任务数组（已应用标题搜索）。
+		 * @param index - 任务索引（用于解析链接目标）。
+		 * @param focusPath - 焦点任务路径。
+		 * @returns 与 focusPath 连通的任务；焦点不在 tasks 中时返回空数组。
+		 */
+		function tasksConnectedTo(tasks, index, focusPath) {
+			const list = Array.isArray(tasks) ? tasks : []
+			const focus = String(focusPath ?? '')
+			if (focus === '' || !list.some((task) => task.path === focus)) return []
+			const byPath = new Map(list.map((task) => [task.path, task]))
+			const adjacency = new Map()
+			const connect = (a, b) => {
+				if (a === b || !byPath.has(a) || !byPath.has(b)) return
+				if (!adjacency.has(a)) adjacency.set(a, new Set())
+				if (!adjacency.has(b)) adjacency.set(b, new Set())
+				adjacency.get(a).add(b)
+				adjacency.get(b).add(a)
+			}
+			for (const task of list) {
+				for (const project of projectsOf(task)) {
+					const parent = resolveLink(index, project)
+					if (parent !== undefined) connect(task.path, parent.path)
+				}
+				for (const dependency of blockedByOf(task)) {
+					const blocker = resolveLink(index, dependency)
+					if (blocker !== undefined) connect(task.path, blocker.path)
+				}
+			}
+			const seen = new Set([focus])
+			const queue = [focus]
+			while (queue.length > 0) {
+				const current = queue.pop()
+				for (const next of adjacency.get(current) ?? []) {
+					if (seen.has(next)) continue
+					seen.add(next)
+					queue.push(next)
+				}
+			}
+			return list.filter((task) => seen.has(task.path))
+		}
+
+		/**
 		 * 任务节点半径：关联越多略大，顶层任务略大。
 		 * @param degree - 节点关联边数。
 		 * @param depth - 父子层级（0 为顶层）。
@@ -2793,9 +2836,9 @@ window.__ModuleLoader__.load({
 				desired.zoom = FOCUS_CAMERA_ZOOM
 			}
 
-			// 从任务页签跳转（或其它程序化选择）时，也触发与点击节点一致的聚焦拉近。
+			// 已有选中任务时（例如从看板切到关系图，或从任务页签跳转）触发与点击节点一致的聚焦拉近。
 			useEffect(() => {
-				if (selectedPath === '' || !(focusSignal > 0)) return
+				if (selectedPath === '') return
 				focusOnTask(selectedPath)
 			}, [selectedPath, focusSignal])
 
@@ -4244,22 +4287,19 @@ window.__ModuleLoader__.load({
 			const statuses = data?.statuses ?? []
 			// 看板只应用标题搜索（含全部状态）；关系图再叠加「关系图含已完成」筛选。
 			const searchFiltered = useMemo(() => filterTasksByQuery(data?.tasks ?? [], query), [data, query])
-			const graphTasks = useMemo(
-				() => filterGraphTasks(searchFiltered, statuses, showDone),
-				[searchFiltered, statuses, showDone],
-			)
+			const graphTasks = useMemo(() => {
+				// 关闭「关系图含已完成」时选中已完成任务：只展开该任务的关联子图，不改设置。
+				if (showDone !== true && selectedPath !== '') {
+					const selected = searchFiltered.find((task) => task.path === selectedPath)
+					if (selected !== undefined && statusTier(selected, statuses) === TIER_DONE) {
+						return tasksConnectedTo(searchFiltered, index, selectedPath)
+					}
+				}
+				return filterGraphTasks(searchFiltered, statuses, showDone)
+			}, [searchFiltered, index, statuses, selectedPath, showDone])
 			const graphSelectedPath = selectedPath !== '' && graphTasks.some((task) => task.path === selectedPath)
 				? selectedPath
 				: ''
-
-			// 选中的是已完成任务而「关系图含已完成」关闭时，临时打开该开关以显示选中节点。
-			useEffect(() => {
-				if (selectedPath === '' || data === undefined || graphSelectedPath !== '') return
-				const selected = searchFiltered.find((task) => task.path === selectedPath)
-				if (selected !== undefined && showDone !== true && statusTier(selected, statuses) === TIER_DONE) {
-					setShowDone(true)
-				}
-			}, [selectedPath, data, graphSelectedPath, searchFiltered, statuses, showDone])
 
 			const openTask = (path) => {
 				setSelectedPath(path)
@@ -4559,7 +4599,7 @@ window.__ModuleLoader__.load({
 				mergeGraphLinks, buildScene3D, meshKindOfTier, createProjector3D, baseDistanceForScene,
 				copyCameraState, assignCameraState, sessionIdsOf, latestTaskSessionId, sessionGlowOfState,
 				taskSessionGlowState, KanbanView, taskNodeColor, rotate3, makeRotation,
-				filterTasksByQuery, filterGraphTasks, readStoredFlag, writeStoredFlag,
+				filterTasksByQuery, filterGraphTasks, tasksConnectedTo, readStoredFlag, writeStoredFlag,
 				stepBaseDistance, syncVisualScene, stepVisualScene,
 				taskSessionSwitchRows, requestGraphTask, takePendingGraphTask,
 			},

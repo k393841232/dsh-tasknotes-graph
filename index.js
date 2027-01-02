@@ -179,6 +179,7 @@ export function apply(ctx, config = {}) {
       detail: 'create_task / open_task_session / bind_current_session / list_workspaces 已注册',
     })
   })
+
 }
 
 /**
@@ -249,11 +250,14 @@ function listWorkspacesTool(state, ctx, config, baseUrl) {
         }
       }
       const vault = normalizePath(vaultPath)
-      return JSON.stringify(items.map((workspace) => ({
-        workspaceId: String(workspace?.id ?? ''),
-        path: String(workspace?.path ?? ''),
-        vault: vault !== '' && normalizePath(workspace?.path) === vault,
-      })))
+      return JSON.stringify(items.map((workspace) => {
+        const workspacePath = workspacePathOf(ctx.get('workspaceRegistry'), workspace)
+        return {
+          workspaceId: String(workspace?.id ?? ''),
+          path: workspacePath,
+          vault: vault !== '' && normalizePath(workspacePath) === vault,
+        }
+      }))
     },
   }
 }
@@ -380,6 +384,27 @@ async function createTask(state, ctx, config, baseUrl, input) {
  */
 function normalizePath(value) {
   return String(value ?? '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * 取 Workspace 的主目录：新宿主只暴露 defaultEnvironmentId，旧宿主/测试桩可能直接带 path。
+ * @param registry - workspaceRegistry（含 environments 目录查询）。
+ * @param workspace - Workspace 实体或测试桩。
+ * @returns 主目录路径；无法解析时为空串。
+ */
+export function workspacePathOf(registry, workspace) {
+  const direct = typeof workspace?.path === 'string' ? workspace.path : ''
+  if (direct !== '') return direct
+  const environmentId = String(workspace?.defaultEnvironmentId ?? '')
+  if (environmentId === '') return ''
+  const environments = registry?.environments
+  if (typeof environments?.mainDirectory !== 'function') return ''
+  try {
+    const path = environments.mainDirectory(environmentId)
+    return typeof path === 'string' ? path : ''
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -594,7 +619,7 @@ function createTasknotesService(state, ctx, config, baseUrl) {
       const request = {}
       const registry = ctx.get('workspaceRegistry')
       const workspaceByPath = (target) => registry?.list?.()
-        ?.find((workspace) => normalizePath(workspace?.path) === normalizePath(target))
+        ?.find((workspace) => normalizePath(workspacePathOf(registry, workspace)) === normalizePath(target))
       const explicitWorkspaceId = String(options?.workspaceId ?? '')
       const explicitCwd = String(options?.cwd ?? '')
       const configuredPath = String(config.dispatchWorkspacePath ?? '')
@@ -642,7 +667,7 @@ function createTasknotesService(state, ctx, config, baseUrl) {
         taskPath,
         title: String(task?.title ?? ''),
         workspaceId: String(request.workspaceId ?? ''),
-        workspacePath: String(workspace?.path ?? ''),
+        workspacePath: workspacePathOf(registry, workspace),
         cwd: String(request.cwd ?? ''),
       }
     },
